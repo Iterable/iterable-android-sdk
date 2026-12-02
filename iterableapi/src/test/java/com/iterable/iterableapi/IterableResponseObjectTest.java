@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
 @RunWith(TestRunner.class)
@@ -66,5 +67,21 @@ public class IterableResponseObjectTest {
         assertEquals(1, reasons.size());
         assertSame("timeout", reasons.get(0));
         assertEquals(null, payloads.get(0));
+    }
+
+    @Test
+    public void nullReasonIsForwardedAsNull() {
+        IterableHelper.FailureHandler handler = (reason, data) -> {
+            reasons.add(reason);
+            payloads.add(data);
+        };
+        IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
+                IterableApiResponse.networkFailure(null, null), false, false);
+
+        handler.onFailure(failure);
+
+        assertNull(failure.getReason());
+        assertEquals(1, reasons.size());
+        assertNull(reasons.get(0));
     }
 }

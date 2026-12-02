@@ -77,7 +77,7 @@ class IterableNetworkRetryClassifier {
     @NonNull
     private static IterableResponseObject.Category categoryOf(@NonNull IterableApiResponse response) {
         int code = response.responseCode;
-        if (response.networkFailure) {
+        if (response.networkError) {
             return IterableResponseObject.Category.NETWORK;
         }
         if (code <= 0 || (code >= 200 && code < 300)) {

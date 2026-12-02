@@ -14,7 +14,8 @@ public abstract class IterableResponseObject {
     }
 
     /**
-     * What caused a failure. New values may be added in later versions, so handle unknown values.
+     * What caused a failure. New values may be added in later versions, so keep an else or default branch
+     * when you switch on it.
      */
     public enum Category {
         /** A connection error or a timeout, with no HTTP response. */
@@ -35,8 +36,8 @@ public abstract class IterableResponseObject {
      * A failed request. It is either a {@link RetriableFailure} or a {@link TerminalFailure}.
      */
     public abstract static class Failure extends IterableResponseObject {
-        @NonNull
-        private final String message;
+        @Nullable
+        private final String reason;
         @Nullable
         private final Integer httpStatusCode;
         @Nullable
@@ -46,9 +47,9 @@ public abstract class IterableResponseObject {
         @NonNull
         private final Category category;
 
-        Failure(@NonNull String message, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
+        Failure(@Nullable String reason, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
                 @Nullable String iterableCode, @NonNull Category category) {
-            this.message = message;
+            this.reason = reason;
             this.httpStatusCode = httpStatusCode;
             this.responseJson = responseJson;
             this.iterableCode = iterableCode;
@@ -56,9 +57,9 @@ public abstract class IterableResponseObject {
         }
 
         /** The same reason string passed to {@link IterableHelper.FailureHandler#onFailure(String, JSONObject)}. */
-        @NonNull
-        public String getMessage() {
-            return message;
+        @Nullable
+        public String getReason() {
+            return reason;
         }
 
         /** The HTTP status code, or null when there was no usable HTTP response. */
@@ -83,6 +84,13 @@ public abstract class IterableResponseObject {
         public Category getCategory() {
             return category;
         }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return getClass().getSimpleName() + "{category=" + category + ", httpStatusCode=" + httpStatusCode
+                    + ", reason=" + reason + "}";
+        }
     }
 
     /**
@@ -90,9 +98,9 @@ public abstract class IterableResponseObject {
      * and re-send). The result of that later attempt is not reported to this handler.
      */
     public static final class RetriableFailure extends Failure {
-        RetriableFailure(@NonNull String message, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
+        RetriableFailure(@Nullable String reason, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
                          @Nullable String iterableCode, @NonNull Category category) {
-            super(message, httpStatusCode, responseJson, iterableCode, category);
+            super(reason, httpStatusCode, responseJson, iterableCode, category);
         }
     }
 
@@ -102,9 +110,9 @@ public abstract class IterableResponseObject {
     public static final class TerminalFailure extends Failure {
         private final boolean retriesExhausted;
 
-        TerminalFailure(@NonNull String message, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
+        TerminalFailure(@Nullable String reason, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,
                         @Nullable String iterableCode, @NonNull Category category, boolean retriesExhausted) {
-            super(message, httpStatusCode, responseJson, iterableCode, category);
+            super(reason, httpStatusCode, responseJson, iterableCode, category);
             this.retriesExhausted = retriesExhausted;
         }
 

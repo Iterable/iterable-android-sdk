@@ -202,7 +202,7 @@ class IterableNetworkRetryClassifierTest {
         }
         assertEquals("$label category", expected.category, failure.category)
         assertEquals("$label status", expected.status, failure.httpStatusCode)
-        assertSame("$label message", response.errorMessage, failure.message)
+        assertSame("$label reason", response.errorMessage, failure.reason)
         assertSame("$label json", response.responseJson, failure.responseJson)
     }
 
@@ -210,6 +210,7 @@ class IterableNetworkRetryClassifierTest {
     fun failedResponsesMapToFailureCategories() {
         val rows = listOf(
             IterableApiResponse.networkFailure(null, "timeout") to Expected(false, Category.NETWORK, null),
+            IterableApiResponse.networkErrorAfterSend(null, "Read timed out") to Expected(false, Category.NETWORK, null),
             IterableApiResponse.failure(0, null, null, "rejected") to Expected(false, Category.SDK, null),
             IterableApiResponse.failure(-1, null, null, "no status") to Expected(false, Category.SDK, null),
             IterableApiResponse.failure(200, "", null, "No data received") to Expected(false, Category.SDK, 200),
@@ -235,6 +236,16 @@ class IterableNetworkRetryClassifierTest {
     }
 
     @Test
+    fun networkErrorAfterSendIsNetworkButNotRetriedByThePolicy() {
+        val response = IterableApiResponse.networkErrorAfterSend(null, "Read timed out")
+        assertTrue(response.networkError)
+        assertFalse(response.networkFailure)
+        assertEquals(Outcome.TERMINAL, IterableNetworkRetryClassifier.classify(response))
+        assertTrue(IterableApiResponse.networkFailure(null, "timeout").networkError)
+        assertFalse(IterableApiResponse.failure(0, null, null, "rejected").networkError)
+    }
+
+    @Test
     fun jwt401IsARetriableAuthFailureEvenWhenTheCallerDoesNotRetry() {
         for (code in listOf(
             IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD,
@@ -249,6 +260,18 @@ class IterableNetworkRetryClassifierTest {
         }
         val jwtCodeOn403 = IterableApiResponse.failure(403, null, jwtError(IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD), "Invalid Request")
         assertFailure("JWT code on 403", jwtCodeOn403, false, false, Expected(false, Category.CLIENT_ERROR, 403))
+    }
+
+    @Test
+    fun toStringNamesTheTypeCategoryStatusAndReason() {
+        assertEquals(
+            "TerminalFailure{category=SERVER_ERROR, httpStatusCode=503, reason=Internal Server Error}",
+            IterableNetworkRetryClassifier.toFailure(IterableApiResponse.failure(503, null, null, "Internal Server Error"), false, true).toString()
+        )
+        assertEquals(
+            "RetriableFailure{category=NETWORK, httpStatusCode=null, reason=null}",
+            IterableNetworkRetryClassifier.toFailure(IterableApiResponse.networkFailure(null, null), true, false).toString()
+        )
     }
 
     @Test
