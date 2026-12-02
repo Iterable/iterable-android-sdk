@@ -498,7 +498,7 @@ class IterableRequestTask implements Runnable {
                     responseJson.put(IterableConstants.HTTP_STATUS_CODE, response.responseCode);
                 } catch (JSONException e) {}
             }
-            iterableApiRequest.failureCallback.onFailure(IterableNetworkRetryClassifier.toFailure(response, false, retriesExhausted));
+            iterableApiRequest.failureCallback.onFailureResult(IterableNetworkRetryClassifier.toFailure(response, false, retriesExhausted));
         }
     }
 

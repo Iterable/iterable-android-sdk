@@ -28,7 +28,7 @@ public class IterableResponseObjectTest {
         IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
                 IterableApiResponse.failure(500, null, json, reason), false, true);
 
-        handler.onFailure(failure);
+        handler.onFailureResult(failure);
 
         assertEquals(1, reasons.size());
         assertSame(reason, reasons.get(0));
@@ -62,7 +62,7 @@ public class IterableResponseObjectTest {
             payloads.add(data);
         };
 
-        handler.onFailure(IterableNetworkRetryClassifier.toFailure(IterableApiResponse.networkFailure(null, "timeout"), true, false));
+        handler.onFailureResult(IterableNetworkRetryClassifier.toFailure(IterableApiResponse.networkFailure(null, "timeout"), true, false));
 
         assertEquals(1, reasons.size());
         assertSame("timeout", reasons.get(0));
@@ -78,7 +78,7 @@ public class IterableResponseObjectTest {
         IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
                 IterableApiResponse.networkFailure(null, null), false, false);
 
-        handler.onFailure(failure);
+        handler.onFailureResult(failure);
 
         assertNull(failure.getReason());
         assertEquals(1, reasons.size());

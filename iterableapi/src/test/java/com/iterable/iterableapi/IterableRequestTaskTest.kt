@@ -577,7 +577,7 @@ class IterableRequestTaskTest {
 
     private fun failureOf(handler: IterableHelper.FailureHandler, description: String = ""): IterableResponseObject.Failure {
         val captor = ArgumentCaptor.forClass(IterableResponseObject.Failure::class.java)
-        verify(handler, times(1).description(description)).onFailure(captor.capture())
+        verify(handler, times(1).description(description)).onFailureResult(captor.capture())
         return captor.value
     }
 

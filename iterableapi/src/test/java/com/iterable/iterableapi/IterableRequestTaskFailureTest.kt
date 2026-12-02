@@ -218,7 +218,7 @@ class IterableRequestTaskFailureTest {
             legacyCalls++
         }
 
-        override fun onFailure(failure: IterableResponseObject.Failure) {
+        override fun onFailureResult(failure: IterableResponseObject.Failure) {
             failures += failure
             threads += Thread.currentThread()
         }
