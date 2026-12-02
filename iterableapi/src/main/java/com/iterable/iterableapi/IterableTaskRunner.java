@@ -139,7 +139,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         if (disposed) {
             return;
         }
-        handler.removeCallbacksAndMessages(OPERATION_PROCESS_TASKS);
+        handler.removeMessages(OPERATION_PROCESS_TASKS);
         handler.sendEmptyMessageDelayed(OPERATION_PROCESS_TASKS, RETRY_INTERVAL_SECONDS * 1000);
     }
 
