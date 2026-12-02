@@ -199,8 +199,8 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
-        if (task.taskType != IterableTaskType.API) {
-            IterableLogger.e(TAG, "Dropping offline task with unknown type: " + task.id);
+        if (task.id == null || task.taskType != IterableTaskType.API) {
+            IterableLogger.e(TAG, "Dropping corrupt offline task: id=" + task.id + ", type=" + task.taskType);
             taskStorage.deleteTask(task.id);
             runNow();
             return;

@@ -12,6 +12,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ public class CorruptOfflineRowTest extends BaseTest {
     private MockWebServer server;
     private final List<String> networkThreadErrors = new ArrayList<>();
     private final List<String> mainThreadErrors = new ArrayList<>();
+    private static final int MAX_LOOPER_STEPS = 200;
 
     @Before
     public void setUp() throws Exception {
@@ -107,6 +109,21 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     @Test
+    public void testNullIdUnknownTypeRowIsDropped() throws Exception {
+        assertNullIdRowDroppedAndValidTaskSent("PUSH");
+    }
+
+    @Test
+    public void testNullIdNullTypeRowIsDropped() throws Exception {
+        assertNullIdRowDroppedAndValidTaskSent(null);
+    }
+
+    @Test
+    public void testNullIdApiTypeRowIsDropped() throws Exception {
+        assertNullIdRowDroppedAndValidTaskSent("API");
+    }
+
+    @Test
     public void testValidRowIsSent() throws Exception {
         insertRow("first", 1000L, validRequestData(), "API");
         insertRow("second", 2000L, validRequestData(), "API");
@@ -142,17 +159,19 @@ public class CorruptOfflineRowTest extends BaseTest {
     @Test
     public void testNullApiKeyRequestQueuedBySdkFailsWithoutCrash() throws Exception {
         List<String> failures = new ArrayList<>();
+        List<JSONObject> successes = new ArrayList<>();
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
         scheduler.scheduleTask(new IterableApiRequest(null, IterableConstants.ENDPOINT_TRACK_PUSH_OPEN,
-                new JSONObject(), "POST", null, null, null), null, (reason, data) -> failures.add(reason));
+                new JSONObject(), "POST", null, null, null), successes::add, (reason, data) -> failures.add(reason));
         scheduler.scheduleTask(new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
                 null, null, null), null, null);
         drainLoopers();
 
         assertNoThreadErrors();
         assertEquals(1, failures.size());
+        assertTrue("dropped request reported success", successes.isEmpty());
         assertEquals(1, server.getRequestCount());
         assertEquals("/api/test", server.takeRequest().getPath());
         assertEquals(0, storage.getAllTaskIds().size());
@@ -176,24 +195,50 @@ public class CorruptOfflineRowTest extends BaseTest {
         assertTrue("network thread died", runner.handler.getLooper().getThread().isAlive());
     }
 
+    private void assertNullIdRowDroppedAndValidTaskSent(String corruptType) throws Exception {
+        insertRow(null, 500L, validRequestData(), corruptType);
+        insertRow("valid", 1000L, validRequestData(), "API");
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        runner.start();
+        drainLoopers();
+
+        assertNoThreadErrors();
+        assertFalse("null-id row left at head of queue", nullIdRowExists());
+        assertFalse("valid task not processed", rowExists("valid"));
+        assertEquals("valid task behind null-id row not sent", 1, server.getRequestCount());
+        assertTrue("network thread died", runner.handler.getLooper().getThread().isAlive());
+    }
+
     private String validRequestData() throws Exception {
         return new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
                 null, null, null).toJSONObject().toString();
     }
 
     private void drainLoopers() {
-        for (int i = 0; i < 5; i++) {
-            try {
-                shadowOf(runner.handler.getLooper()).idle();
-            } catch (Throwable t) {
-                networkThreadErrors.add(describe(t));
+        ShadowLooper network = shadowOf(runner.handler.getLooper());
+        ShadowLooper main = shadowOf(Looper.getMainLooper());
+        for (int i = 0; i < MAX_LOOPER_STEPS; i++) {
+            if (network.isIdle() && main.isIdle()) {
+                return;
             }
-            try {
-                shadowOf(Looper.getMainLooper()).idle();
-            } catch (Throwable t) {
-                mainThreadErrors.add(describe(t));
+            if (!network.isIdle()) {
+                try {
+                    network.runOneTask();
+                } catch (Throwable t) {
+                    networkThreadErrors.add(describe(t));
+                }
+            }
+            if (!main.isIdle()) {
+                try {
+                    main.runOneTask();
+                } catch (Throwable t) {
+                    mainThreadErrors.add(describe(t));
+                }
             }
         }
+        throw new AssertionError("loopers still busy after " + MAX_LOOPER_STEPS + " steps");
     }
 
     private void assertNoThreadErrors() {
@@ -203,7 +248,11 @@ public class CorruptOfflineRowTest extends BaseTest {
 
     private void insertRow(String id, long scheduled, String data, String type) {
         ContentValues values = new ContentValues();
-        values.put(IterableTaskStorage.TASK_ID, id);
+        if (id != null) {
+            values.put(IterableTaskStorage.TASK_ID, id);
+        } else {
+            values.putNull(IterableTaskStorage.TASK_ID);
+        }
         values.put(IterableTaskStorage.NAME, "api/test");
         values.put(IterableTaskStorage.VERSION, 1);
         values.put(IterableTaskStorage.CREATED_AT, 1000L);
@@ -219,11 +268,18 @@ public class CorruptOfflineRowTest extends BaseTest {
         } else {
             values.putNull(IterableTaskStorage.TYPE);
         }
-        database.insert(IterableTaskStorage.ITERABLE_TASK_TABLE_NAME, null, values);
+        database.insertOrThrow(IterableTaskStorage.ITERABLE_TASK_TABLE_NAME, null, values);
     }
 
     private boolean rowExists(String id) {
         Cursor cursor = database.rawQuery("select 1 from OfflineTask where task_id = ?", new String[]{id});
+        boolean exists = cursor.moveToFirst();
+        cursor.close();
+        return exists;
+    }
+
+    private boolean nullIdRowExists() {
+        Cursor cursor = database.rawQuery("select 1 from OfflineTask where task_id is null", null);
         boolean exists = cursor.moveToFirst();
         cursor.close();
         return exists;
