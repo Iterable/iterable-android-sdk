@@ -94,8 +94,9 @@ public abstract class IterableResponseObject {
     }
 
     /**
-     * The SDK kept this request and schedules it to be sent again in the background (offline queue, or JWT refresh
-     * and re-send). The result of that later attempt is not reported to this handler.
+     * The SDK may send this request again in the background (offline queue, or JWT refresh and re-send). For a JWT
+     * 401 the re-send isn't guaranteed: it is skipped if the token refresh doesn't run, for example while auth
+     * retries are paused. The result of a later attempt is not reported to this handler.
      */
     public static final class RetriableFailure extends Failure {
         RetriableFailure(@Nullable String reason, @Nullable Integer httpStatusCode, @Nullable JSONObject responseJson,

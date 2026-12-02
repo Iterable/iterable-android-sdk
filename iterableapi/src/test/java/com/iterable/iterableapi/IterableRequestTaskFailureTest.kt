@@ -1,5 +1,6 @@
 package com.iterable.iterableapi
 
+import android.os.Looper
 import com.iterable.iterableapi.IterableResponseObject.Category
 import com.iterable.iterableapi.unit.TestRunner
 import okhttp3.mockwebserver.Dispatcher
@@ -9,11 +10,16 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(TestRunner::class)
 class IterableRequestTaskFailureTest {
@@ -72,7 +78,32 @@ class IterableRequestTaskFailureTest {
         }
     }
 
-    private fun send(path: OnlinePath, handler: IterableHelper.FailureHandler): Int {
+    @Test
+    fun `typed failure is delivered on the main thread when the request runs on a background thread`() {
+        val background = Executors.newSingleThreadExecutor()
+        try {
+            for (path in paths.filter { it.name == "400" || it.name == "5xx until the deadline" }) {
+                val handler = TypedHandler()
+                send(path, handler, background, IterableExecutors.main()) {
+                    background.submit {}.get(5, TimeUnit.SECONDS)
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
+
+                assertEquals("$path typed calls", 1, handler.failures.size)
+                assertSame("$path thread", Looper.getMainLooper().thread, handler.threads.single())
+            }
+        } finally {
+            background.shutdownNow()
+        }
+    }
+
+    private fun send(
+        path: OnlinePath,
+        handler: IterableHelper.FailureHandler,
+        requestExecutor: Executor = Executor(Runnable::run),
+        callbackExecutor: Executor = Executor(Runnable::run),
+        drain: () -> Unit = {}
+    ): Int {
         val clock = ManualClock().apply { now = 1_000L }
         val retries = PendingRetries()
         val server = MockWebServer().apply {
@@ -88,11 +119,13 @@ class IterableRequestTaskFailureTest {
         val request = IterableApiRequest("api-key", "api/test", JSONObject(), path.type, "token", null, handler)
             .apply { networkRetryPolicy = path.policy }
         try {
-            IterableRequestDispatcher(Runnable::run, Runnable::run, Runnable::run, retries, clock).execute(request)
+            IterableRequestDispatcher(requestExecutor, requestExecutor, callbackExecutor, retries, clock).execute(request)
+            drain()
             var retried = 0
             while (retries.tasks.isNotEmpty() && retried < 10) {
                 if (path.expireBeforeRetry) clock.now = 600_000L
                 retries.tasks.removeAt(0).run()
+                drain()
                 retried++
             }
             return if (path.url == null) server.requestCount else 1 + retried
@@ -127,6 +160,9 @@ class IterableRequestTaskFailureTest {
     private val rateLimited = { MockResponse().setResponseCode(429).setBody("{}") }
     private val jwt401 = { MockResponse().setResponseCode(401).setBody("""{"code":"InvalidJwtPayload"}""") }
     private val ok = { MockResponse().setResponseCode(200).setBody("{}") }
+    private val redirect = { MockResponse().setResponseCode(302).setBody("{}") }
+    private val status600 = { MockResponse().setResponseCode(600).setBody("{}") }
+    private val emptyOk = { MockResponse().setResponseCode(200) }
 
     private val paths = listOf(
         OnlinePath("5xx until max attempts", policy, false, true, Category.SERVER_ERROR, 500,
@@ -153,6 +189,18 @@ class IterableRequestTaskFailureTest {
             """{"httpStatusCode":429}""", requests = 1, responses = listOf(rateLimited)),
         OnlinePath("429", null, false, false, Category.RATE_LIMITED, 429, "Invalid Request",
             """{"httpStatusCode":429}""", requests = 1, responses = listOf(rateLimited)),
+        OnlinePath("302", policy, false, false, Category.SERVER_ERROR, 302, "Received non-200 response: 302",
+            """{"httpStatusCode":302}""", requests = 1, responses = listOf(redirect)),
+        OnlinePath("302", null, false, false, Category.SERVER_ERROR, 302, "Received non-200 response: 302",
+            """{"httpStatusCode":302}""", requests = 1, responses = listOf(redirect)),
+        OnlinePath("600", policy, false, false, Category.SERVER_ERROR, 600, "Internal Server Error",
+            """{"httpStatusCode":600}""", requests = 1, responses = listOf(status600)),
+        OnlinePath("600 after the legacy retries", null, false, true, Category.SERVER_ERROR, 600,
+            "Internal Server Error", """{"httpStatusCode":600}""", requests = 7, responses = listOf(status600)),
+        OnlinePath("200 without a body", policy, false, false, Category.SDK, 200, "No data received", null,
+            requests = 1, responses = listOf(emptyOk)),
+        OnlinePath("200 without a body", null, false, false, Category.SDK, 200, "No data received", null,
+            requests = 1, responses = listOf(emptyOk)),
         OnlinePath("JWT 401 with a token refresh", policy, true, false, Category.AUTH, 401,
             "JWT Authorization header error", """{"code":"InvalidJwtPayload","httpStatusCode":401}""",
             requests = 2, iterableCode = "InvalidJwtPayload", responses = listOf(jwt401, ok)),
@@ -163,6 +211,7 @@ class IterableRequestTaskFailureTest {
 
     private class TypedHandler : IterableHelper.FailureHandler {
         val failures = mutableListOf<IterableResponseObject.Failure>()
+        val threads = mutableListOf<Thread>()
         var legacyCalls = 0
 
         override fun onFailure(reason: String, data: JSONObject?) {
@@ -171,6 +220,7 @@ class IterableRequestTaskFailureTest {
 
         override fun onFailure(failure: IterableResponseObject.Failure) {
             failures += failure
+            threads += Thread.currentThread()
         }
     }
 
