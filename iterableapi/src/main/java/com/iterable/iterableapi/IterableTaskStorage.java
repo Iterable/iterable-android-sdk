@@ -240,7 +240,11 @@ class IterableTaskStorage {
             error = cursor.getString(cursor.getColumnIndex(ERROR));
         }
         if (!cursor.isNull(cursor.getColumnIndex(TYPE))) {
-            type = IterableTaskType.valueOf(cursor.getString(cursor.getColumnIndex(TYPE)));
+            try {
+                type = IterableTaskType.valueOf(cursor.getString(cursor.getColumnIndex(TYPE)));
+            } catch (IllegalArgumentException e) {
+                IterableLogger.e(TAG, "Unknown task type for task " + id);
+            }
         }
         if (!cursor.isNull(cursor.getColumnIndex(ATTEMPTS))) {
             attempts = cursor.getInt(cursor.getColumnIndex(ATTEMPTS));

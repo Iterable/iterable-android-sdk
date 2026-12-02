@@ -195,7 +195,14 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
 
     @WorkerThread
     private void processTask(@NonNull IterableTask task, boolean autoRetry) {
-        if (disposed || task.taskType != IterableTaskType.API) {
+        if (disposed) {
+            return;
+        }
+
+        if (task.taskType != IterableTaskType.API) {
+            IterableLogger.e(TAG, "Dropping offline task with unknown type: " + task.id);
+            taskStorage.deleteTask(task.id);
+            runNow();
             return;
         }
 
@@ -224,7 +231,6 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             );
         } catch (Exception e) {
             IterableLogger.e(TAG, "Error while processing request task", e);
-            healthMonitor.onDBError();
             handleTaskResponse(task, autoRetry, null);
         }
     }

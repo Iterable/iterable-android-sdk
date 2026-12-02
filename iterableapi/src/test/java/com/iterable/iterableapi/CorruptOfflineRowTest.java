@@ -1,0 +1,243 @@
+package com.iterable.iterableapi;
+
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Looper;
+
+import com.iterable.iterableapi.unit.TestRunner;
+
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.robolectric.Shadows.shadowOf;
+
+@RunWith(TestRunner.class)
+public class CorruptOfflineRowTest extends BaseTest {
+    private IterableTaskStorage storage;
+    private SQLiteDatabase database;
+    private HealthMonitor healthMonitor;
+    private IterableTaskRunner runner;
+    private TaskScheduler scheduler;
+    private MockWebServer server;
+    private final List<String> networkThreadErrors = new ArrayList<>();
+    private final List<String> mainThreadErrors = new ArrayList<>();
+
+    @Before
+    public void setUp() throws Exception {
+        ReflectionHelpers.setStaticField(IterableTaskStorage.class, "sharedInstance", null);
+        storage = IterableTaskStorage.sharedInstance(getContext());
+        storage.deleteAllTasks();
+        database = ReflectionHelpers.getField(storage, "database");
+        server = new MockWebServer();
+        server.start();
+        IterableApi.overrideURLEndpointPath(server.url("").toString());
+
+        IterableActivityMonitor activityMonitor = mock(IterableActivityMonitor.class);
+        IterableNetworkConnectivityManager network = mock(IterableNetworkConnectivityManager.class);
+        when(activityMonitor.isInForeground()).thenReturn(true);
+        when(network.isConnected()).thenReturn(true);
+        IterableRequestDispatcher dispatcher = new IterableRequestDispatcher(
+                Runnable::run,
+                Runnable::run,
+                (runnable, delayMs) -> runnable.run()
+        );
+        healthMonitor = new HealthMonitor(storage);
+        runner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
+                new ApiEndpointClassification(), dispatcher, new IterableRemoteRetryConfig());
+        scheduler = new TaskScheduler(storage, runner, dispatcher);
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        if (runner.handler.getLooper().getThread().isAlive()) {
+            runner.dispose();
+        }
+        server.shutdown();
+        storage.deleteAllTasks();
+        ReflectionHelpers.setStaticField(IterableTaskStorage.class, "sharedInstance", null);
+        IterableTestUtils.resetIterableApi();
+    }
+
+    @Test
+    public void testMalformedJsonRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent("{not json", "API");
+    }
+
+    @Test
+    public void testNullDataRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(null, "API");
+    }
+
+    @Test
+    public void testRowMissingDataFieldIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":\"POST\"}", "API");
+    }
+
+    @Test
+    public void testRowMissingApiKeyFieldIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"resourcePath\":\"api/test\",\"requestType\":\"POST\",\"data\":{}}", "API");
+    }
+
+    @Test
+    public void testUnknownTaskTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(validRequestData(), "PUSH");
+    }
+
+    @Test
+    public void testNullTaskTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(validRequestData(), null);
+    }
+
+    @Test
+    public void testValidRowIsSent() throws Exception {
+        insertRow("first", 1000L, validRequestData(), "API");
+        insertRow("second", 2000L, validRequestData(), "API");
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        runner.start();
+        drainLoopers();
+
+        assertNoThreadErrors();
+        assertFalse(rowExists("first"));
+        assertFalse(rowExists("second"));
+        assertEquals(2, server.getRequestCount());
+        assertEquals("/api/test", server.takeRequest().getPath());
+        assertTrue(healthMonitor.canProcess());
+    }
+
+    @Test
+    public void testRequestQueuedAfterDroppedRowIsSent() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent("{not json", "API");
+        int requestsBefore = server.getRequestCount();
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        scheduler.scheduleTask(new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
+                null, null, null), null, null);
+        drainLoopers();
+
+        assertNoThreadErrors();
+        assertEquals(requestsBefore + 1, server.getRequestCount());
+        assertEquals(0, storage.getAllTaskIds().size());
+    }
+
+    @Test
+    public void testNullApiKeyRequestQueuedBySdkFailsWithoutCrash() throws Exception {
+        List<String> failures = new ArrayList<>();
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        scheduler.scheduleTask(new IterableApiRequest(null, IterableConstants.ENDPOINT_TRACK_PUSH_OPEN,
+                new JSONObject(), "POST", null, null, null), null, (reason, data) -> failures.add(reason));
+        scheduler.scheduleTask(new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
+                null, null, null), null, null);
+        drainLoopers();
+
+        assertNoThreadErrors();
+        assertEquals(1, failures.size());
+        assertEquals(1, server.getRequestCount());
+        assertEquals("/api/test", server.takeRequest().getPath());
+        assertEquals(0, storage.getAllTaskIds().size());
+        assertTrue(healthMonitor.canProcess());
+    }
+
+    private void assertCorruptRowDroppedAndValidTaskSent(String corruptData, String corruptType) throws Exception {
+        insertRow("corrupt", 1000L, corruptData, corruptType);
+        insertRow("valid", 2000L, validRequestData(), "API");
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        runner.start();
+        drainLoopers();
+
+        assertNoThreadErrors();
+        assertFalse("corrupt row left at head of queue", rowExists("corrupt"));
+        assertFalse("valid task not processed", rowExists("valid"));
+        assertEquals("valid task behind corrupt row not sent", 1, server.getRequestCount());
+        assertTrue("runner disabled for rest of process", healthMonitor.canProcess());
+        assertTrue("network thread died", runner.handler.getLooper().getThread().isAlive());
+    }
+
+    private String validRequestData() throws Exception {
+        return new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
+                null, null, null).toJSONObject().toString();
+    }
+
+    private void drainLoopers() {
+        for (int i = 0; i < 5; i++) {
+            try {
+                shadowOf(runner.handler.getLooper()).idle();
+            } catch (Throwable t) {
+                networkThreadErrors.add(describe(t));
+            }
+            try {
+                shadowOf(Looper.getMainLooper()).idle();
+            } catch (Throwable t) {
+                mainThreadErrors.add(describe(t));
+            }
+        }
+    }
+
+    private void assertNoThreadErrors() {
+        assertTrue("network thread errors: " + networkThreadErrors, networkThreadErrors.isEmpty());
+        assertTrue("main thread errors: " + mainThreadErrors, mainThreadErrors.isEmpty());
+    }
+
+    private void insertRow(String id, long scheduled, String data, String type) {
+        ContentValues values = new ContentValues();
+        values.put(IterableTaskStorage.TASK_ID, id);
+        values.put(IterableTaskStorage.NAME, "api/test");
+        values.put(IterableTaskStorage.VERSION, 1);
+        values.put(IterableTaskStorage.CREATED_AT, 1000L);
+        values.put(IterableTaskStorage.SCHEDULED_AT, scheduled);
+        values.put(IterableTaskStorage.ATTEMPTS, 0);
+        if (data != null) {
+            values.put(IterableTaskStorage.DATA, data);
+        } else {
+            values.putNull(IterableTaskStorage.DATA);
+        }
+        if (type != null) {
+            values.put(IterableTaskStorage.TYPE, type);
+        } else {
+            values.putNull(IterableTaskStorage.TYPE);
+        }
+        database.insert(IterableTaskStorage.ITERABLE_TASK_TABLE_NAME, null, values);
+    }
+
+    private boolean rowExists(String id) {
+        Cursor cursor = database.rawQuery("select 1 from OfflineTask where task_id = ?", new String[]{id});
+        boolean exists = cursor.moveToFirst();
+        cursor.close();
+        return exists;
+    }
+
+    private static String describe(Throwable t) {
+        StringBuilder sb = new StringBuilder(t.getClass().getSimpleName() + ": " + t.getMessage());
+        StackTraceElement[] frames = t.getStackTrace();
+        for (int i = 0; i < Math.min(4, frames.length); i++) {
+            sb.append(" | at ").append(frames[i]);
+        }
+        if (t.getCause() != null && t.getCause() != t) {
+            sb.append(" | caused by ").append(describe(t.getCause()));
+        }
+        return sb.toString();
+    }
+}
