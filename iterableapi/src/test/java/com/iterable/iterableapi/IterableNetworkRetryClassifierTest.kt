@@ -1,10 +1,15 @@
 package com.iterable.iterableapi
 
 import com.iterable.iterableapi.IterableNetworkRetryClassifier.Outcome
+import com.iterable.iterableapi.IterableResponseObject.Category
+import com.iterable.iterableapi.IterableResponseObject.RetriableFailure
+import com.iterable.iterableapi.IterableResponseObject.TerminalFailure
 import com.iterable.iterableapi.unit.TestRunner
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -183,5 +188,77 @@ class IterableNetworkRetryClassifierTest {
         val classifier = IterableNetworkRetryClassifier(enabledPolicy(deadlineSeconds = 10.0))
         assertFalse(classifier.isPastDeadline(start, start + 10_000L))
         assertTrue(classifier.isPastDeadline(start, start + 10_001L))
+    }
+
+    private data class Expected(val retriable: Boolean, val category: Category, val status: Int?, val exhausted: Boolean = false)
+
+    private fun assertFailure(label: String, response: IterableApiResponse, willRetry: Boolean, retriesExhausted: Boolean, expected: Expected) {
+        val failure = IterableNetworkRetryClassifier.toFailure(response, willRetry, retriesExhausted)
+        if (expected.retriable) {
+            assertTrue("$label is retriable, was $failure", failure is RetriableFailure)
+        } else {
+            assertTrue("$label is terminal, was $failure", failure is TerminalFailure)
+            assertEquals("$label retriesExhausted", expected.exhausted, (failure as TerminalFailure).isRetriesExhausted)
+        }
+        assertEquals("$label category", expected.category, failure.category)
+        assertEquals("$label status", expected.status, failure.httpStatusCode)
+        assertSame("$label message", response.errorMessage, failure.message)
+        assertSame("$label json", response.responseJson, failure.responseJson)
+    }
+
+    @Test
+    fun failedResponsesMapToFailureCategories() {
+        val rows = listOf(
+            IterableApiResponse.networkFailure(null, "timeout") to Expected(false, Category.NETWORK, null),
+            IterableApiResponse.failure(0, null, null, "rejected") to Expected(false, Category.SDK, null),
+            IterableApiResponse.failure(-1, null, null, "no status") to Expected(false, Category.SDK, null),
+            IterableApiResponse.failure(200, "", null, "No data received") to Expected(false, Category.SDK, 200),
+            IterableApiResponse.failure(204, "", null, "No data received") to Expected(false, Category.SDK, 204),
+            IterableApiResponse.failure(500, null, JSONObject(), "Internal Server Error") to Expected(false, Category.SERVER_ERROR, 500),
+            IterableApiResponse.failure(503, null, null, "Internal Server Error") to Expected(false, Category.SERVER_ERROR, 503),
+            IterableApiResponse.failure(599, null, null, "Internal Server Error") to Expected(false, Category.SERVER_ERROR, 599),
+            IterableApiResponse.failure(302, null, null, "Received non-200 response: 302") to Expected(false, Category.SERVER_ERROR, 302),
+            IterableApiResponse.failure(600, null, null, "Invalid Request") to Expected(false, Category.SERVER_ERROR, 600),
+            IterableApiResponse.failure(429, null, JSONObject().put("msg", "slow down"), "slow down") to Expected(false, Category.RATE_LIMITED, 429),
+            IterableApiResponse.failure(400, null, JSONObject().put("code", "BadParams"), "Invalid Request") to Expected(false, Category.CLIENT_ERROR, 400),
+            IterableApiResponse.failure(404, null, null, "Invalid Request") to Expected(false, Category.CLIENT_ERROR, 404),
+            IterableApiResponse.failure(401, null, JSONObject().put("code", "BadApiKey"), "Invalid API Key") to Expected(false, Category.CLIENT_ERROR, 401),
+            IterableApiResponse.failure(401, null, null, "Invalid API Key") to Expected(false, Category.CLIENT_ERROR, 401)
+        )
+        for ((response, expected) in rows) {
+            val label = "${response.responseCode} ${response.errorMessage}"
+            assertFailure("$label terminal", response, false, false, expected)
+            assertFailure("$label exhausted", response, false, true, expected.copy(exhausted = true))
+            assertFailure("$label will retry", response, true, false, expected.copy(retriable = true))
+            assertFailure("$label will retry ignores exhausted", response, true, true, expected.copy(retriable = true))
+        }
+    }
+
+    @Test
+    fun jwt401IsARetriableAuthFailureEvenWhenTheCallerDoesNotRetry() {
+        for (code in listOf(
+            IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD,
+            IterableNetworkRetryClassifier.ERROR_CODE_MISSING_JWT_PAYLOAD,
+            IterableNetworkRetryClassifier.ERROR_CODE_JWT_USER_IDENTIFIERS_MISMATCHED
+        )) {
+            val response = IterableApiResponse.failure(401, null, jwtError(code), "JWT Authorization header error")
+            for ((willRetry, exhausted) in listOf(false to false, false to true, true to false)) {
+                assertFailure("$code $willRetry $exhausted", response, willRetry, exhausted, Expected(true, Category.AUTH, 401))
+            }
+            assertEquals(code, IterableNetworkRetryClassifier.toFailure(response, false, false).iterableCode)
+        }
+        val jwtCodeOn403 = IterableApiResponse.failure(403, null, jwtError(IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD), "Invalid Request")
+        assertFailure("JWT code on 403", jwtCodeOn403, false, false, Expected(false, Category.CLIENT_ERROR, 403))
+    }
+
+    @Test
+    fun iterableCodeIsTheBodyCodeStringOnly() {
+        fun codeOf(json: JSONObject?) =
+            IterableNetworkRetryClassifier.toFailure(IterableApiResponse.failure(400, null, json, "Invalid Request"), false, false).iterableCode
+        assertEquals("BadParams", codeOf(JSONObject().put("code", "BadParams")))
+        assertNull(codeOf(null))
+        assertNull(codeOf(JSONObject().put("msg", "no code")))
+        assertNull(codeOf(JSONObject().put("code", 42)))
+        assertNull(codeOf(JSONObject().put("code", JSONObject.NULL)))
     }
 }

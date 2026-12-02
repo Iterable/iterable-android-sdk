@@ -29,6 +29,14 @@ public class IterableHelper {
 
     public interface FailureHandler {
         void onFailure(@NonNull String reason, @Nullable JSONObject data);
+
+        /**
+         * Called with the typed failure. By default it calls {@link #onFailure(String, JSONObject)} with the
+         * failure's message and response JSON, so override it only to tell retriable and terminal failures apart.
+         */
+        default void onFailure(@NonNull IterableResponseObject.Failure failure) {
+            onFailure(failure.getMessage(), failure.getResponseJson());
+        }
     }
 
     public interface SuccessAuthHandler {
