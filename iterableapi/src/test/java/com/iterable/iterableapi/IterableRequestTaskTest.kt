@@ -69,7 +69,9 @@ class IterableRequestTaskTest {
                 IterableApiResponse.failure(code, null, null, "error $code")
             )
 
-            verify(failure).onFailure("error $code", null)
+            val delivered = failureOf(failure)
+            assertEquals("error $code", delivered.reason)
+            assertNull(delivered.responseJson)
         }
         verifyNoRetry()
     }
@@ -92,7 +94,7 @@ class IterableRequestTaskTest {
 
         IterableRequestTask(policyRequest(failure), 4, requestDispatcher).handleResponse(serverError())
 
-        verify(failure).onFailure(eq("Server unavailable"), any())
+        assertEquals("Server unavailable", failureOf(failure).reason)
     }
 
     @Test
@@ -108,7 +110,7 @@ class IterableRequestTaskTest {
         `when`(requestDispatcher.elapsedRealtimeMillis()).thenReturn(1_000L + lastApproval + 1)
         IterableRequestTask(policyRequest(failure), 1, requestDispatcher).handleResponse(serverError())
 
-        verify(failure).onFailure(eq("Server unavailable"), any())
+        assertEquals("Server unavailable", failureOf(failure).reason)
         verify(requestDispatcher, times(1).description("only the first call retried"))
             .retry(any(IterableApiRequest::class.java), anyInt(), anyLong())
     }
@@ -140,7 +142,7 @@ class IterableRequestTaskTest {
 
             IterableRequestTask(policyRequest(failure), 0, requestDispatcher).handleResponse(response)
 
-            verify(failure).onFailure(eq(response.errorMessage), any())
+            assertEquals(response.errorMessage, failureOf(failure).reason)
         }
         verifyNoRetry()
     }
@@ -153,7 +155,9 @@ class IterableRequestTaskTest {
             IterableApiResponse.networkFailure(null, "timeout")
         )
 
-        verify(failure).onFailure("timeout", null)
+        val delivered = failureOf(failure)
+        assertEquals("timeout", delivered.reason)
+        assertNull(delivered.responseJson)
         verifyNoRetry()
     }
 
@@ -201,7 +205,7 @@ class IterableRequestTaskTest {
 
             assertEquals(2, server.requestCount)
             assertTrue("not retried past the last approval", retries.tasks.isEmpty())
-            verify(failure).onFailure(eq("Internal Server Error"), any())
+            assertEquals("Internal Server Error", failureOf(failure).reason)
         } finally {
             server.shutdown()
         }
@@ -233,7 +237,7 @@ class IterableRequestTaskTest {
 
             assertEquals(1, server.requestCount)
             assertTrue(retries.tasks.isEmpty())
-            verify(failure, times(1)).onFailure(eq("Internal Server Error"), any())
+            assertEquals("Internal Server Error", failureOf(failure).reason)
         } finally {
             server.shutdown()
         }
@@ -349,7 +353,7 @@ class IterableRequestTaskTest {
                 IterableRequestTask(policyRequest(failure).apply { successCallback = success }, 0, requestDispatcher)
                     .handleResponse(response)
 
-                verify(failure, times(1).description("$type failure")).onFailure(any(), any())
+                failureOf(failure, "$type failure")
                 verify(success, never().description("$type success")).onSuccess(any())
                 verify(requestDispatcher, never().description("$type retried"))
                     .retry(any(IterableApiRequest::class.java), anyInt(), anyLong())
@@ -455,7 +459,9 @@ class IterableRequestTaskTest {
             anyInt(),
             anyLong()
         )
-        verify(failure).onFailure("Server unavailable", responseData)
+        val delivered = failureOf(failure)
+        assertEquals("Server unavailable", delivered.reason)
+        assertSame(responseData, delivered.responseJson)
         assertEquals(
             500,
             responseData.getInt(IterableConstants.HTTP_STATUS_CODE)
@@ -567,6 +573,12 @@ class IterableRequestTaskTest {
 
     private fun jwtError(): JSONObject {
         return JSONObject().put("code", IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD)
+    }
+
+    private fun failureOf(handler: IterableHelper.FailureHandler, description: String = ""): IterableResponseObject.Failure {
+        val captor = ArgumentCaptor.forClass(IterableResponseObject.Failure::class.java)
+        verify(handler, times(1).description(description)).onFailure(captor.capture())
+        return captor.value
     }
 
     private fun verifyNoRetry() {

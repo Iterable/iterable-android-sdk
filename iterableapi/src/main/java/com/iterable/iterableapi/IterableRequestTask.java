@@ -92,7 +92,7 @@ class IterableRequestTask implements Runnable {
                     .isPastDeadline(iterableApiRequest.getNetworkRetryStartMillis(), now)) {
                 requestDispatcher.deliverResult(() -> {
                     if (!retry || iterableApiRequest.canRetry()) {
-                        finish(retriedFailure);
+                        finish(retriedFailure, true);
                     }
                 });
                 return false;
@@ -428,14 +428,14 @@ class IterableRequestTask implements Runnable {
             retryRequestWithDelay(response);
             return;
         }
-        finish(response);
+        finish(response, usedAllRetries(response));
     }
 
-    private void finish(IterableApiResponse response) {
+    private void finish(IterableApiResponse response, boolean retriesExhausted) {
         if (response.success) {
             handleSuccessResponse(response);
         } else {
-            handleErrorResponse(response);
+            handleErrorResponse(response, retriesExhausted);
         }
 
         if (iterableApiRequest.legacyCallback != null) {
@@ -454,6 +454,16 @@ class IterableRequestTask implements Runnable {
             );
         }
         return !response.success && response.responseCode >= 500 && retryCount <= MAX_RETRY_COUNT;
+    }
+
+    // Called once shouldRetry said no, so a failure the loop would retry has used up its attempts or deadline.
+    private boolean usedAllRetries(IterableApiResponse response) {
+        IterableNetworkRetryPolicy policy = iterableApiRequest.getNetworkRetryPolicy();
+        if (policy != null) {
+            return policy.isRetryEnabled()
+                    && IterableNetworkRetryClassifier.classify(response) == IterableNetworkRetryClassifier.Outcome.RETRIABLE;
+        }
+        return !response.success && response.responseCode >= 500;
     }
 
     private void retryRequestWithDelay(IterableApiResponse response) {
@@ -480,7 +490,7 @@ class IterableRequestTask implements Runnable {
         }
     }
 
-    private void handleErrorResponse(IterableApiResponse response) {
+    private void handleErrorResponse(IterableApiResponse response, boolean retriesExhausted) {
         if (iterableApiRequest.failureCallback != null) {
             JSONObject responseJson = response.responseJson;
             if (responseJson != null) {
@@ -488,7 +498,7 @@ class IterableRequestTask implements Runnable {
                     responseJson.put(IterableConstants.HTTP_STATUS_CODE, response.responseCode);
                 } catch (JSONException e) {}
             }
-            iterableApiRequest.failureCallback.onFailure(response.errorMessage, responseJson);
+            iterableApiRequest.failureCallback.onFailure(IterableNetworkRetryClassifier.toFailure(response, false, retriesExhausted));
         }
     }
 
