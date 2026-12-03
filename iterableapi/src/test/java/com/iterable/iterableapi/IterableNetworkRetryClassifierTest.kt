@@ -1,5 +1,6 @@
 package com.iterable.iterableapi
 
+import com.iterable.iterableapi.IterableNetworkRetryClassifier.OfflineAction
 import com.iterable.iterableapi.IterableNetworkRetryClassifier.Outcome
 import com.iterable.iterableapi.IterableResponseObject.Category
 import com.iterable.iterableapi.IterableResponseObject.RetriableFailure
@@ -53,6 +54,28 @@ class IterableNetworkRetryClassifierTest {
                 assertEquals("failed response $code", forFailedResponse, IterableNetworkRetryClassifier.classify(response))
             }
         }
+    }
+
+    @Test
+    fun offlineResponsesAreClassified() {
+        val rows = listOf(
+            listOf(200, 204, 299, 400, 403, 404, 422, 499) to OfflineAction.DELETE,
+            listOf(500, 503, 599) to OfflineAction.KEEP_BURST,
+            listOf(-1, 0, 100, 199, 300, 302, 399, 429, 600, 999) to OfflineAction.KEEP_NO_BURST,
+            listOf(401) to OfflineAction.PAUSE
+        )
+        for ((codes, action) in rows) {
+            for (code in codes) {
+                val response = IterableApiResponse.failure(code, null, null, "error $code")
+                assertEquals("code $code", action, IterableNetworkRetryClassifier.classifyOffline(response))
+            }
+        }
+        assertEquals(OfflineAction.KEEP_BURST,
+            IterableNetworkRetryClassifier.classifyOffline(IterableApiResponse.networkFailure(null, "refused")))
+        assertEquals(OfflineAction.PAUSE, IterableNetworkRetryClassifier.classifyOffline(
+            IterableApiResponse.failure(401, null, jwtError(IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD), "jwt")))
+        assertEquals(OfflineAction.SUCCESS,
+            IterableNetworkRetryClassifier.classifyOffline(IterableApiResponse.success(200, "{}", JSONObject())))
     }
 
     @Test

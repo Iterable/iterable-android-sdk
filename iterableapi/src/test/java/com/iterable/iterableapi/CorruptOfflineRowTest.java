@@ -61,7 +61,8 @@ public class CorruptOfflineRowTest extends BaseTest {
         );
         healthMonitor = new HealthMonitor(storage);
         runner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
-                new ApiEndpointClassification(), dispatcher, new IterableRemoteRetryConfig());
+                new ApiEndpointClassification(), dispatcher, new IterableRemoteRetryConfig(),
+                () -> IterableNetworkRetryPolicy.DEFAULT);
         scheduler = new TaskScheduler(storage, runner, dispatcher);
     }
 

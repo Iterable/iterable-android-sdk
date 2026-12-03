@@ -9,6 +9,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -40,6 +41,7 @@ public class OfflineRetryGateTest extends BaseTest {
     private IterableTaskRunner runner;
     private MockWebServer server;
     private IterableTask task;
+    private IterableNetworkRetryPolicy localPolicy = IterableNetworkRetryPolicy.DEFAULT;
     private final AtomicBoolean deleted = new AtomicBoolean();
     private final List<IterableApiResponse> responses = new ArrayList<>();
 
@@ -77,7 +79,7 @@ public class OfflineRetryGateTest extends BaseTest {
         );
         remoteRetryConfig = new IterableRemoteRetryConfig();
         runner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
-                new ApiEndpointClassification(), dispatcher, remoteRetryConfig);
+                new ApiEndpointClassification(), dispatcher, remoteRetryConfig, () -> localPolicy);
         runner.addTaskCompletedListener((taskId, result, response) -> responses.add(response));
     }
 
@@ -101,6 +103,10 @@ public class OfflineRetryGateTest extends BaseTest {
 
     @Test
     public void gateOff_preSendNetworkFailure_isKept() throws Exception {
+        assertPreSendFailureKept();
+    }
+
+    void assertPreSendFailureKept() throws Exception {
         MockWebServer closed = new MockWebServer();
         closed.start();
         String closedUrl = closed.url("").toString();
@@ -165,6 +171,120 @@ public class OfflineRetryGateTest extends BaseTest {
         assertPausedAndResumed();
     }
 
+    @Test
+    public void gateOnlyLocal_failed2xx_isKept() throws Exception {
+        localPolicy = enabledPolicy();
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(200), 200);
+    }
+
+    @Test
+    public void gateOnlyRemote_failed2xx_isKept() throws Exception {
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(200), 200);
+    }
+
+    @Test
+    public void gateOff_noBurstKeep_logsNoWarning() throws Exception {
+        assertKeptOn60SecondCadence(minus1Response(), -1);
+        assertEquals(0, warnings().size());
+    }
+
+    @Test
+    public void gateOn_emptyAndUnparsable200And204_areDeletedAndNotResent() throws Exception {
+        enableGate();
+        assertDeleted(new MockResponse().setResponseCode(200), 200);
+        deleted.set(false);
+        assertDeleted(new MockResponse().setResponseCode(200).setBody("not json"), 200);
+        deleted.set(false);
+        assertDeleted(new MockResponse().setResponseCode(204), 204);
+    }
+
+    @Test
+    public void gateOn_other4xx_areDeleted() throws Exception {
+        enableGate();
+        for (int code : new int[] {400, 403, 404, 422, 499}) {
+            deleted.set(false);
+            server.enqueue(new MockResponse().setResponseCode(code));
+            send();
+            assertEquals(code, lastResponse().responseCode);
+            assertTrue("deleted " + code, deleted.get());
+        }
+        assertEquals(5, server.getRequestCount());
+    }
+
+    @Test
+    public void gateOn_401_pausesUntilAuthTokenReady() throws Exception {
+        enableGate();
+        assertPausedAndResumed();
+    }
+
+    @Test
+    public void gateOn_429_isKeptWithoutWarning() throws Exception {
+        enableGate();
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(429), 429);
+        assertEquals(0, warnings().size());
+    }
+
+    @Test
+    public void gateOn_preSendNetworkFailure_isKeptWithoutWarning() throws Exception {
+        enableGate();
+        assertPreSendFailureKept();
+        assertEquals(0, warnings().size());
+    }
+
+    @Test
+    public void gateOn_5xx_isKeptOnThe60SecondCadenceWithoutWarning() throws Exception {
+        enableGate();
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(500), 500);
+        assertEquals(0, warnings().size());
+    }
+
+    @Test
+    public void gateOn_noBurstKeeps_areKeptAndWarnOncePerTask() throws Exception {
+        enableGate();
+        assertKeptOn60SecondCadence(minus1Response(), -1);
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302), 302);
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(600), 600);
+        assertKeptOn60SecondCadence(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), 0);
+
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(1, warnings.size());
+        String message = warnings.get(0).msg;
+        assertTrue(message, message.contains(task.id));
+        assertTrue(message, message.contains(IterableConstants.ENDPOINT_TRACK));
+        assertTrue(message, message.contains("-1"));
+    }
+
+    @Test
+    public void gateOn_noBurstKeep_warningLeavesOutBodyAndToken() throws Exception {
+        enableGate();
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302).setBody("secret-body"), 302);
+
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(1, warnings.size());
+        assertFalse(warnings.get(0).msg.contains("secret-body"));
+        assertFalse(warnings.get(0).msg.contains("Received non-200"));
+    }
+
+    void enableGate() {
+        localPolicy = enabledPolicy();
+        remoteRetryConfig.setAutoRetryEnabled(true);
+    }
+
+    static IterableNetworkRetryPolicy enabledPolicy() {
+        return new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+    }
+
+    List<ShadowLog.LogItem> warnings() {
+        List<ShadowLog.LogItem> warnings = new ArrayList<>();
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("IterableTaskRunner")) {
+            if (item.type == Log.WARN) {
+                warnings.add(item);
+            }
+        }
+        return warnings;
+    }
+
     void assertPausedAndResumed() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(401));
         send();
@@ -206,9 +326,10 @@ public class OfflineRetryGateTest extends BaseTest {
         server.enqueue(failure);
         send();
         assertEquals(expectedCode, lastResponse().responseCode);
-        verify(storage).deleteTask(task.id);
+        assertTrue("deleted", deleted.get());
+        int sent = server.getRequestCount();
         looper().idleFor(Duration.ofMinutes(5));
-        assertEquals(1, server.getRequestCount());
+        assertEquals("not re-sent", sent, server.getRequestCount());
     }
 
     static MockResponse minus1Response() {
