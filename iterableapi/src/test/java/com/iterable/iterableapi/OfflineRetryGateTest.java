@@ -43,6 +43,7 @@ public class OfflineRetryGateTest extends BaseTest {
     private IterableTask task;
     private IterableNetworkRetryPolicy localPolicy = IterableNetworkRetryPolicy.DEFAULT;
     private final AtomicBoolean deleted = new AtomicBoolean();
+    private Runnable beforeSend = () -> { };
     private final List<IterableApiResponse> responses = new ArrayList<>();
 
     @Before
@@ -55,16 +56,14 @@ public class OfflineRetryGateTest extends BaseTest {
         server.start();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
 
-        IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK,
-                new JSONObject(), IterableApiRequest.POST, null, null, null);
-        task = new IterableTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString());
+        task = newTask();
         storage = mock(IterableTaskStorage.class);
         when(storage.markTaskProcessingIfAvailable(anyString())).thenReturn(true);
         when(storage.getNextScheduledTask()).thenAnswer(invocation -> deleted.get() ? null : task);
         doAnswer(invocation -> {
             deleted.set(true);
             return null;
-        }).when(storage).deleteTask(task.id);
+        }).when(storage).deleteTask(anyString());
 
         IterableActivityMonitor activityMonitor = mock(IterableActivityMonitor.class);
         IterableNetworkConnectivityManager network = mock(IterableNetworkConnectivityManager.class);
@@ -73,7 +72,10 @@ public class OfflineRetryGateTest extends BaseTest {
         when(network.isConnected()).thenReturn(true);
         when(healthMonitor.canProcess()).thenReturn(true);
         IterableRequestDispatcher dispatcher = new IterableRequestDispatcher(
-                Runnable::run,
+                runnable -> {
+                    beforeSend.run();
+                    runnable.run();
+                },
                 Runnable::run,
                 (runnable, delayMs) -> runnable.run()
         );
@@ -252,7 +254,33 @@ public class OfflineRetryGateTest extends BaseTest {
         String message = warnings.get(0).msg;
         assertTrue(message, message.contains(task.id));
         assertTrue(message, message.contains(IterableConstants.ENDPOINT_TRACK));
-        assertTrue(message, message.contains("-1"));
+        assertTrue(message, message.endsWith("response code -1"));
+    }
+
+    @Test
+    public void gateOn_warningIsPerTaskAndRearmedAfterDelete() throws Exception {
+        enableGate();
+        IterableTask first = task;
+        IterableTask second = newTask();
+        sendTo(first, new MockResponse().setResponseCode(302));
+        sendTo(second, new MockResponse().setResponseCode(302));
+        sendTo(first, new MockResponse().setResponseCode(302));
+        sendTo(first, new MockResponse().setResponseCode(400));
+        assertTrue(deleted.get());
+        sendTo(first, new MockResponse().setResponseCode(302));
+
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(3, warnings.size());
+        assertTrue(warnings.get(0).msg.contains(first.id));
+        assertTrue(warnings.get(1).msg.contains(second.id));
+        assertTrue(warnings.get(2).msg.contains(first.id));
+    }
+
+    @Test
+    public void gateIsReadOncePerPass() throws Exception {
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        beforeSend = () -> localPolicy = enabledPolicy();
+        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(200), 200);
     }
 
     @Test
@@ -334,6 +362,19 @@ public class OfflineRetryGateTest extends BaseTest {
 
     static MockResponse minus1Response() {
         return new MockResponse().setStatus("HTTP/1.1 abc Unknown");
+    }
+
+    void sendTo(IterableTask next, MockResponse response) {
+        task = next;
+        deleted.set(false);
+        server.enqueue(response);
+        send();
+    }
+
+    static IterableTask newTask() throws Exception {
+        IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK,
+                new JSONObject(), IterableApiRequest.POST, null, null, null);
+        return new IterableTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString());
     }
 
     void send() {

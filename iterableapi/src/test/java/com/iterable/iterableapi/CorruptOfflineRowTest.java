@@ -36,6 +36,8 @@ public class CorruptOfflineRowTest extends BaseTest {
     private IterableTaskRunner runner;
     private TaskScheduler scheduler;
     private MockWebServer server;
+    private final IterableRemoteRetryConfig remoteRetryConfig = new IterableRemoteRetryConfig();
+    private IterableNetworkRetryPolicy policy = IterableNetworkRetryPolicy.DEFAULT;
     private final List<String> networkThreadErrors = new ArrayList<>();
     private final List<String> mainThreadErrors = new ArrayList<>();
     private static final int MAX_LOOPER_STEPS = 200;
@@ -61,8 +63,7 @@ public class CorruptOfflineRowTest extends BaseTest {
         );
         healthMonitor = new HealthMonitor(storage);
         runner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
-                new ApiEndpointClassification(), dispatcher, new IterableRemoteRetryConfig(),
-                () -> IterableNetworkRetryPolicy.DEFAULT);
+                new ApiEndpointClassification(), dispatcher, remoteRetryConfig, () -> policy);
         scheduler = new TaskScheduler(storage, runner, dispatcher);
     }
 
@@ -159,6 +160,17 @@ public class CorruptOfflineRowTest extends BaseTest {
 
     @Test
     public void testNullApiKeyRequestQueuedBySdkFailsWithoutCrash() throws Exception {
+        assertNullApiKeyRequestFailsWithoutCrash();
+    }
+
+    @Test
+    public void testNullApiKeyRequestFailsWithoutCrashWithRetryGateOn() throws Exception {
+        policy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        assertNullApiKeyRequestFailsWithoutCrash();
+    }
+
+    private void assertNullApiKeyRequestFailsWithoutCrash() throws Exception {
         List<String> failures = new ArrayList<>();
         List<JSONObject> successes = new ArrayList<>();
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
