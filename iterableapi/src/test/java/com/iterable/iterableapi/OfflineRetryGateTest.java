@@ -543,6 +543,39 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
+    public void gateOn_429_holdsTheTaskUntilItsWaitEndsWhateverTriggersRunNow() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(429));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        Runnable[] triggers = {
+                () -> runner.onTaskCreated(null), runner::onSwitchToForeground, runner::onNetworkConnected,
+                runner::onAuthTokenReady, () -> runner.onTaskCreated(null)
+        };
+        for (Runnable trigger : triggers) {
+            advance(10_000);
+            trigger.run();
+            idle();
+        }
+        assertEquals(1, server.getRequestCount());
+        advance(9_999);
+        assertEquals(1, server.getRequestCount());
+        advance(1);
+        assertEquals(2, server.getRequestCount());
+        assertTrue(deleted.get());
+    }
+
+    @Test
+    public void gateOff_429_runNowStillResendsRightAway() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(429));
+        server.enqueue(new MockResponse().setResponseCode(429));
+        send();
+        advance(10_000);
+        send();
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test
     public void gateOff_5xx_neverBursts() throws Exception {
         enqueue(503, 2);
         send();

@@ -55,6 +55,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
 
     private static final class RetryState {
         long burstStartMillis = -1;
+        long holdUntilMillis;
         int attempts;
         boolean burstOver;
         boolean warned;
@@ -234,6 +235,15 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
+        if (retryPolicy != null) {
+            RetryState held = retryStates.get(task.id);
+            long holdMillis = held == null ? 0 : held.holdUntilMillis - requestDispatcher.elapsedRealtimeMillis();
+            if (holdMillis > 0) {
+                scheduleRetry(holdMillis);
+                return;
+            }
+        }
+
         if (!taskStorage.markTaskProcessingIfAvailable(task.id)) {
             runNow();
             return;
@@ -330,6 +340,10 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         }
         if (response.responseCode == 429) {
             refundAttempt(task);
+            RetryState limited = retryStates.get(task.id);
+            if (limited != null) {
+                limited.holdUntilMillis = requestDispatcher.elapsedRealtimeMillis() + RETRY_INTERVAL_MILLIS;
+            }
             return RETRY_INTERVAL_MILLIS;
         }
         RetryState state = retryStates.get(task.id);
