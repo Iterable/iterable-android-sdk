@@ -4,8 +4,25 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Added `IterableNetworkRetryPolicy`, `IterableConfig.Builder.setNetworkRetryPolicy()` and `IterableConfig.getNetworkRetryPolicy()` to configure and read retries for API requests that fail with a server error (5xx), a connection error or a timeout. The policy only takes effect once enabled; when it is not enabled (the default), the SDK's existing request retry behaviour is unchanged. Once enabled, the defaults are 5 attempts, a fixed 2 second interval and a 60 second total deadline.
+- The opt-in network retry policy now applies to online requests when the project's remote `autoRetry` is on. It retries server errors (5xx), timeouts, DNS failures, connection failures, dropped connections (an EOF or socket error, including one reported as the cause of another I/O error), and TLS failures caused by a socket reset or a closed connection, up to the policy's total attempts with a fixed interval, until the deadline. A POST request, like a tracked event or purchase, is only retried for a connection error or a timeout if it failed before it was sent, for example on a DNS failure, a refused connection or a connect timeout. A POST that times out or loses its connection after it was sent isn't retried, since the server may already have it. A POST that gets a server error (5xx) is still retried. 429, other 4xx, invalid-URL failures, other TLS and I/O errors, and responses with a 2xx status are not retried. Requests stored by offline mode are unchanged.
+
+### Changed
+- A remote configuration response without `autoRetry` now turns JWT auto retry off, like iOS. Previously Android kept the last saved value. With `autoRetry` off, a queued request that gets a JWT 401 is removed from the queue, as it was before auto retry was enabled. The SDK tries to re-send it after it gets a new token, but that re-send isn't guaranteed. An `autoRetry` that is not a boolean, such as a string or a number, keeps the saved value, also like iOS, and the strings `"true"` and `"false"` are no longer read as booleans. Unlike iOS, which ignores the whole response if `offlineMode` is missing or either field has the wrong type, Android applies each field on its own.
+
 ### Fixed
+- A remote configuration response without `offlineMode` no longer stops the SDK from reading `autoRetry`. Each field is now applied on its own, and a missing `offlineMode` keeps the saved value. If the remote configuration request fails, the saved values are kept, and an error response body is no longer read as a configuration.
+
+## [3.11.2]
+
+### Fixed
+- On Android 12 (API 31) and later, if the image of a push notification fails to download, the SDK now tries the download once more when a network is available, and adds the image to the notification that is already showing ([#1109](https://github.com/Iterable/iterable-android-sdk/issues/1109)). This covers cases like Android blocking the app's network while the app is in the `rare` App Standby bucket. The notification is still shown right away without the image, as before, and adding the image doesn't make a second sound or vibration. The retry is skipped if the notification was dismissed, is more than 24 hours old, or the push has no message ID. On every Android version, the image download now gives up after 15 seconds without connecting or without receiving data, so a stalled download no longer holds back the notification. Thanks to [@konrad-journi](https://github.com/konrad-journi) for the report.
 - `IterableInAppManager.showMessage` is now safe to call from any thread. Called off the main thread, it posts the display to the main thread instead of running it on the caller thread. Since 3.9.0, a host activity that is not a `FragmentActivity` (for example a Jetpack Compose `ComponentActivity`) uses the Dialog renderer, which crashed with `IllegalStateException: Method addObserver must be called on the main thread` when `showMessage` was called from a background thread, including the React Native bridge thread. Calls from the main thread still display synchronously. Called from another thread, the message's read and consumed state are updated after `showMessage` returns. Like iOS, display always happens on the main thread.
+
+## [3.11.1]
+
+### Fixed
 - Push token registration, disable operations, Iterable deep-link redirects, and API requests now use dedicated SDK-owned executors instead of Android's process-wide `AsyncTask` queues. Push and deep-link work retain isolated serial lanes. Ordinary online API requests remain concurrent, while their automatic retries and offline immediate requests retain serial ordering; stored offline requests retain their own FIFO flow. Slow work in one flow no longer delays unrelated SDK operations, and client callbacks and attribution updates continue on the main thread.
 
 ## [3.11.0]

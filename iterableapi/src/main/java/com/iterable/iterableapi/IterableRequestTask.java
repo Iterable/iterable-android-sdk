@@ -39,9 +39,6 @@ class IterableRequestTask implements Runnable {
     static final long RETRY_DELAY_MS = 2000;      //2 seconds
     static final int MAX_RETRY_COUNT = 5;
 
-    static final String ERROR_CODE_INVALID_JWT_PAYLOAD = "InvalidJwtPayload";
-    static final String ERROR_CODE_MISSING_JWT_PAYLOAD = "BadAuthorizationHeader";
-    static final String ERROR_CODE_JWT_USER_IDENTIFIERS_MISMATCHED = "JwtUserIdentifiersMismatched";
     private final int retryCount;
     private final IterableApiRequest iterableApiRequest;
     private final IterableRequestDispatcher requestDispatcher;
@@ -72,6 +69,9 @@ class IterableRequestTask implements Runnable {
         if (retry && !iterableApiRequest.canRetry()) {
             return;
         }
+        if (iterableApiRequest.getNetworkRetryPolicy() != null && !startNetworkRetryAttempt()) {
+            return;
+        }
 
         IterableApiResponse response = executeApiRequest(iterableApiRequest, requestDispatcher);
         requestDispatcher.deliverResult(() -> {
@@ -79,6 +79,27 @@ class IterableRequestTask implements Runnable {
                 handleResponse(response);
             }
         });
+    }
+
+    // The retry was approved before its delay and executor wait, so the deadline is checked again here.
+    private boolean startNetworkRetryAttempt() {
+        long now = requestDispatcher.elapsedRealtimeMillis();
+        if (iterableApiRequest.getNetworkRetryAttempts() == 0) {
+            iterableApiRequest.setNetworkRetryStartMillis(now);
+        } else {
+            IterableApiResponse retriedFailure = iterableApiRequest.takeNetworkRetriedFailure();
+            if (retriedFailure != null && new IterableNetworkRetryClassifier(iterableApiRequest.getNetworkRetryPolicy())
+                    .isPastDeadline(iterableApiRequest.getNetworkRetryStartMillis(), now)) {
+                requestDispatcher.deliverResult(() -> {
+                    if (!retry || iterableApiRequest.canRetry()) {
+                        finish(retriedFailure);
+                    }
+                });
+                return false;
+            }
+        }
+        iterableApiRequest.setNetworkRetryAttempts(retryCount + 1);
+        return true;
     }
 
     static void retryRequestWithNewAuthToken(
@@ -94,8 +115,14 @@ class IterableRequestTask implements Runnable {
                 newAuthToken,
                 iterableApiRequest.legacyCallback
         );
+        if (iterableApiRequest.keepsHandlersOnAuthRetry()) {
+            request.successCallback = iterableApiRequest.successCallback;
+            request.failureCallback = iterableApiRequest.failureCallback;
+        }
         request.copyRetryStateFrom(iterableApiRequest);
-        requestDispatcher.executeRetry(request, 0);
+        // The re-send takes the place of the attempt that got the 401, so it keeps that attempt's number.
+        int retryCount = request.getNetworkRetryPolicy() != null ? Math.max(0, request.getNetworkRetryAttempts() - 1) : 0;
+        requestDispatcher.executeRetry(request, retryCount);
     }
 
     /**
@@ -116,6 +143,7 @@ class IterableRequestTask implements Runnable {
 
             IterableLogger.v(TAG, ">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>\n");
             String baseUrl = getBaseUrl();
+            boolean postConnected = false;
 
             try {
                 if (iterableApiRequest.requestType == IterableApiRequest.GET) {
@@ -166,6 +194,9 @@ class IterableRequestTask implements Runnable {
 
                     IterableLogger.v(TAG, "POST Request \nURI : " + baseUrl + iterableApiRequest.resourcePath + buildHeaderString(urlConnection) + "\n body : \n" + iterableApiRequest.json.toString(2));
 
+                    // Connecting first tells a failure before the send from one after it, since both timeouts share one exception type.
+                    urlConnection.connect();
+                    postConnected = true;
                     OutputStream os = urlConnection.getOutputStream();
                     BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(os, "UTF-8"));
                     writer.write(iterableApiRequest.json.toString());
@@ -225,13 +256,13 @@ class IterableRequestTask implements Runnable {
                 // If getResponseCode() returned -1 (e.g. due to network inspector
                 // interference) but the response body contains JWT error codes,
                 // we can infer the actual response was a 401.
-                if (responseCode == -1 && matchesJWTErrorCodes(jsonResponse)) {
+                if (responseCode == -1 && IterableNetworkRetryClassifier.matchesJWTErrorCodes(jsonResponse)) {
                     responseCode = 401;
                 }
 
                 // Handle HTTP status codes
                 if (responseCode == 401) {
-                    if (matchesJWTErrorCodes(jsonResponse)) {
+                    if (IterableNetworkRetryClassifier.matchesJWTErrorCodes(jsonResponse)) {
                         apiResponse = IterableApiResponse.failure(responseCode, requestResult, jsonResponse, "JWT Authorization header error");
                         IterableApi.getInstance().getAuthManager().handleAuthFailure(iterableApiRequest.authToken, getMappedErrorCodeForMessage(jsonResponse));
 
@@ -271,7 +302,10 @@ class IterableRequestTask implements Runnable {
                 apiResponse = IterableApiResponse.failure(0, requestResult, null, e.getMessage());
             } catch (IOException e) {
                 logError(iterableApiRequest, baseUrl, e);
-                apiResponse = IterableApiResponse.failure(0, requestResult, null, e.getMessage());
+                // The server may already have a POST that failed after it was sent, and there's no idempotency key.
+                apiResponse = !postConnected && IterableNetworkRetryClassifier.isNetworkFailure(e)
+                        ? IterableApiResponse.networkFailure(requestResult, e.getMessage())
+                        : IterableApiResponse.failure(0, requestResult, null, e.getMessage());
             } catch (ArrayIndexOutOfBoundsException e) {
                 // This exception is sometimes thrown from the inside of HttpUrlConnection/OkHttp
                 logError(iterableApiRequest, baseUrl, e);
@@ -299,7 +333,7 @@ class IterableRequestTask implements Runnable {
             IterableApiRequest iterableApiRequest,
             IterableRequestDispatcher requestDispatcher
     ) {
-        boolean autoRetry = IterableApi.getInstance().isAutoRetryOnJwtFailure();
+        boolean autoRetry = iterableApiRequest.isAutoRetryOnJwtFailure();
         if (autoRetry && iterableApiRequest.getProcessorType() == IterableApiRequest.ProcessorType.OFFLINE) {
             IterableAuthManager authManager = IterableApi.getInstance().getAuthManager();
             authManager.setIsLastAuthTokenValid(false);
@@ -324,14 +358,6 @@ class IterableRequestTask implements Runnable {
         }
 
         return baseUrl;
-    }
-
-    private static boolean matchesErrorCode(JSONObject jsonResponse, String errorCode) {
-        try {
-            return jsonResponse != null && jsonResponse.has("code") && jsonResponse.getString("code").equals(errorCode);
-        } catch (JSONException e) {
-            return false;
-        }
     }
 
     private static AuthFailureReason getMappedErrorCodeForMessage(JSONObject jsonResponse) {
@@ -368,10 +394,6 @@ class IterableRequestTask implements Runnable {
         }
     }
 
-    private static boolean matchesJWTErrorCodes(JSONObject jsonResponse) {
-        return matchesErrorCode(jsonResponse, ERROR_CODE_INVALID_JWT_PAYLOAD) || matchesErrorCode(jsonResponse, ERROR_CODE_MISSING_JWT_PAYLOAD) || matchesErrorCode(jsonResponse, ERROR_CODE_JWT_USER_IDENTIFIERS_MISMATCHED);
-    }
-
     private static void logError(IterableApiRequest iterableApiRequest, String baseUrl, Exception e) {
         IterableLogger.e(TAG, "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<\n" +
                 "Exception occurred for : " + baseUrl + iterableApiRequest.resourcePath);
@@ -399,9 +421,14 @@ class IterableRequestTask implements Runnable {
 
     void handleResponse(IterableApiResponse response) {
         if (shouldRetry(response)) {
-            retryRequestWithDelay();
+            retryRequestWithDelay(response);
             return;
-        } else if (response.success) {
+        }
+        finish(response);
+    }
+
+    private void finish(IterableApiResponse response) {
+        if (response.success) {
             handleSuccessResponse(response);
         } else {
             handleErrorResponse(response);
@@ -413,11 +440,27 @@ class IterableRequestTask implements Runnable {
     }
 
     private boolean shouldRetry(IterableApiResponse response) {
+        IterableNetworkRetryPolicy policy = iterableApiRequest.getNetworkRetryPolicy();
+        if (policy != null) {
+            return new IterableNetworkRetryClassifier(policy).shouldRetry(
+                    IterableNetworkRetryClassifier.classify(response),
+                    retryCount + 1,
+                    iterableApiRequest.getNetworkRetryStartMillis(),
+                    requestDispatcher.elapsedRealtimeMillis()
+            );
+        }
         return !response.success && response.responseCode >= 500 && retryCount <= MAX_RETRY_COUNT;
     }
 
-    private void retryRequestWithDelay() {
-        long delay = (retryCount > 2) ? RETRY_DELAY_MS * retryCount : 0;
+    private void retryRequestWithDelay(IterableApiResponse response) {
+        IterableNetworkRetryPolicy policy = iterableApiRequest.getNetworkRetryPolicy();
+        long delay;
+        if (policy != null) {
+            iterableApiRequest.setNetworkRetriedFailure(response);
+            delay = new IterableNetworkRetryClassifier(policy).delayMillis();
+        } else {
+            delay = (retryCount > 2) ? RETRY_DELAY_MS * retryCount : 0;
+        }
         requestDispatcher.retry(iterableApiRequest, retryCount + 1, delay);
     }
 
@@ -486,6 +529,11 @@ class IterableApiRequest {
     final String requestType;
     final String authToken;
     private @Nullable IterableRequestRetryState retryState;
+    private @Nullable IterableNetworkRetryPolicy networkRetryPolicy;
+    private long networkRetryStartMillis;
+    private int networkRetryAttempts;
+    private @Nullable IterableApiResponse networkRetriedFailure;
+    private @Nullable IterableRemoteRetryConfig remoteRetryConfig;
 
     private ProcessorType processorType = ProcessorType.ONLINE;
     IterableHelper.IterableActionHandler legacyCallback;
@@ -523,10 +571,65 @@ class IterableApiRequest {
 
     void copyRetryStateFrom(@NonNull IterableApiRequest request) {
         setRetryState(request.retryState);
+        setNetworkRetryPolicy(request.networkRetryPolicy);
+        setNetworkRetryStartMillis(request.networkRetryStartMillis);
+        setNetworkRetryAttempts(request.networkRetryAttempts);
+    }
+
+    // Null when the policy is off locally or remotely, which keeps the legacy retry loop.
+    @Nullable
+    IterableNetworkRetryPolicy getNetworkRetryPolicy() {
+        return networkRetryPolicy;
+    }
+
+    void setNetworkRetryPolicy(@Nullable IterableNetworkRetryPolicy networkRetryPolicy) {
+        this.networkRetryPolicy = networkRetryPolicy;
+    }
+
+    long getNetworkRetryStartMillis() {
+        return networkRetryStartMillis;
+    }
+
+    void setNetworkRetryStartMillis(long networkRetryStartMillis) {
+        this.networkRetryStartMillis = networkRetryStartMillis;
+    }
+
+    int getNetworkRetryAttempts() {
+        return networkRetryAttempts;
+    }
+
+    void setNetworkRetryAttempts(int networkRetryAttempts) {
+        this.networkRetryAttempts = networkRetryAttempts;
+    }
+
+    void setNetworkRetriedFailure(@Nullable IterableApiResponse networkRetriedFailure) {
+        this.networkRetriedFailure = networkRetriedFailure;
+    }
+
+    @Nullable
+    IterableApiResponse takeNetworkRetriedFailure() {
+        IterableApiResponse failure = networkRetriedFailure;
+        networkRetriedFailure = null;
+        return failure;
+    }
+
+    void setRemoteRetryConfig(@Nullable IterableRemoteRetryConfig remoteRetryConfig) {
+        this.remoteRetryConfig = remoteRetryConfig;
+    }
+
+    boolean isAutoRetryOnJwtFailure() {
+        return remoteRetryConfig != null && remoteRetryConfig.isAutoRetryEnabled();
     }
 
     boolean canRetry() {
         return retryState == null || retryState.canRetry();
+    }
+
+    // Public calls already got onFailure from the first attempt, so only opted-in internal handlers see the retry.
+    interface AuthRetrySuccessHandler extends IterableHelper.SuccessHandler { }
+
+    boolean keepsHandlersOnAuthRetry() {
+        return processorType != ProcessorType.OFFLINE && successCallback instanceof AuthRetrySuccessHandler;
     }
 
     IterableApiRequest(String apiKey, String baseUrl, String resourcePath, JSONObject json, String requestType, String authToken, IterableHelper.SuccessHandler onSuccess, IterableHelper.FailureHandler onFailure) {
@@ -613,13 +716,20 @@ class IterableApiResponse {
     final String responseBody;
     final JSONObject responseJson;
     final String errorMessage;
+    // Only read by the network retry policy; the legacy retry loop ignores it.
+    final boolean networkFailure;
 
     IterableApiResponse(boolean success, int responseCode, String responseBody, JSONObject responseJson, String errorMessage) {
+        this(success, responseCode, responseBody, responseJson, errorMessage, false);
+    }
+
+    private IterableApiResponse(boolean success, int responseCode, String responseBody, JSONObject responseJson, String errorMessage, boolean networkFailure) {
         this.success = success;
         this.responseCode = responseCode;
         this.responseBody = responseBody;
         this.responseJson = responseJson;
         this.errorMessage = errorMessage;
+        this.networkFailure = networkFailure;
     }
 
     static IterableApiResponse success(int responseCode, String body, @NonNull JSONObject json) {
@@ -628,5 +738,9 @@ class IterableApiResponse {
 
     static IterableApiResponse failure(int responseCode, String body, @Nullable JSONObject json, String errorMessage) {
         return new IterableApiResponse(false, responseCode, body, json, errorMessage);
+    }
+
+    static IterableApiResponse networkFailure(String body, String errorMessage) {
+        return new IterableApiResponse(false, 0, body, null, errorMessage, true);
     }
 }

@@ -3,6 +3,7 @@ package com.iterable.iterableapi;
 import com.iterable.iterableapi.util.DeviceInfoUtils;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 
@@ -20,6 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -38,8 +40,10 @@ import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
+import static junit.framework.Assert.assertSame;
 import static junit.framework.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
@@ -52,6 +56,7 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 public class IterableApiTest extends BaseTest {
@@ -900,6 +905,268 @@ public class IterableApiTest extends BaseTest {
 
         IterableActivityMonitor.getInstance().unregisterLifecycleCallbacks(getContext());
         IterableActivityMonitor.instance = new IterableActivityMonitor();
+    }
+
+    private void initWithStoredRemoteConfig(boolean offlineMode, boolean autoRetry) {
+        getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(IterableConstants.SHARED_PREFS_OFFLINE_MODE_KEY, offlineMode)
+                .putBoolean(IterableConstants.SHARED_PREFS_AUTO_RETRY_KEY, autoRetry)
+                .commit();
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder().setAutoPushRegistration(false).build());
+        clearInvocations(mockApiClient);
+    }
+
+    private void fetchRemoteConfiguration(MockResponse response) throws InterruptedException {
+        server.enqueue(response);
+        IterableApi.getInstance().fetchRemoteConfiguration();
+        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+        assertNotNull(request);
+        assertTrue(request.getRequestUrl().toString().contains("/getRemoteConfiguration"));
+        shadowOf(getMainLooper()).idle();
+    }
+
+    private boolean storedAutoRetry() {
+        return getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
+                .getBoolean(IterableConstants.SHARED_PREFS_AUTO_RETRY_KEY, false);
+    }
+
+    private boolean storedOfflineMode() {
+        return getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
+                .getBoolean(IterableConstants.SHARED_PREFS_OFFLINE_MODE_KEY, false);
+    }
+
+    // Intended difference from iOS, which ignores the whole response when a field is missing.
+    @Test
+    public void testRemoteConfigurationWithoutOfflineModeStillAppliesAutoRetry() throws Exception {
+        initWithStoredRemoteConfig(true, false);
+
+        fetchRemoteConfiguration(new MockResponse().setResponseCode(200)
+                .setBody("{\"" + IterableConstants.KEY_AUTO_RETRY + "\": true}"));
+
+        assertTrue(IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+        assertTrue(storedAutoRetry());
+        assertTrue(storedOfflineMode());
+        verify(mockApiClient, never()).setOfflineProcessingEnabled(anyBoolean());
+    }
+
+    @Test
+    public void testRemoteConfigurationWithMissingOrNullAutoRetryDisablesAutoRetry() throws Exception {
+        String offlineModeFalse = "\"" + IterableConstants.KEY_OFFLINE_MODE + "\": false";
+        for (String body : new String[]{
+                "{" + offlineModeFalse + "}",
+                "{" + offlineModeFalse + ", \"" + IterableConstants.KEY_AUTO_RETRY + "\": null}"}) {
+            reInitIterableApi();
+            initWithStoredRemoteConfig(true, true);
+            assertTrue(body, IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+
+            fetchRemoteConfiguration(new MockResponse().setResponseCode(200).setBody(body));
+
+            assertFalse(body, IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+            assertFalse(body, storedAutoRetry());
+            assertFalse(body, storedOfflineMode());
+            verify(mockApiClient).setOfflineProcessingEnabled(false);
+        }
+    }
+
+    // Intended difference from iOS, which ignores the whole response when a field has the wrong type.
+    @Test
+    public void testRemoteConfigurationWithWrongTypeAutoRetryKeepsTheStoredValue() throws Exception {
+        assertWrongTypeAutoRetryKeepsStored(true, "\"false\"");
+        assertWrongTypeAutoRetryKeepsStored(true, "0");
+        assertWrongTypeAutoRetryKeepsStored(false, "\"true\"");
+        assertWrongTypeAutoRetryKeepsStored(false, "1");
+    }
+
+    private void assertWrongTypeAutoRetryKeepsStored(boolean stored, String autoRetry) throws InterruptedException {
+        reInitIterableApi();
+        initWithStoredRemoteConfig(false, stored);
+
+        fetchRemoteConfiguration(new MockResponse().setResponseCode(200)
+                .setBody("{\"" + IterableConstants.KEY_OFFLINE_MODE + "\": false, \""
+                        + IterableConstants.KEY_AUTO_RETRY + "\": " + autoRetry + "}"));
+
+        assertEquals(autoRetry, stored, IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+        assertEquals(autoRetry, stored, storedAutoRetry());
+        verify(mockApiClient).setOfflineProcessingEnabled(false);
+    }
+
+    @Test
+    public void testFailedRemoteConfigurationFetchKeepsStoredAutoRetry() throws Exception {
+        initWithStoredRemoteConfig(true, true);
+
+        fetchRemoteConfiguration(new MockResponse().setResponseCode(401)
+                .setBody("{\"code\": \"BadApiKey\", \"msg\": \"Invalid API key\", \""
+                        + IterableConstants.KEY_OFFLINE_MODE + "\": false, \""
+                        + IterableConstants.KEY_AUTO_RETRY + "\": false}"));
+
+        assertTrue(IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+        assertTrue(storedAutoRetry());
+        assertTrue(storedOfflineMode());
+        verify(mockApiClient, never()).setOfflineProcessingEnabled(anyBoolean());
+    }
+
+    @Test
+    public void testRemoteConfigurationAppliedAfterJwtRefreshRetry() throws Exception {
+        initWithStoredRemoteConfig(false, false);
+        ReflectionHelpers.setField(IterableApi.getInstance(), "authManager",
+                new ImmediateRefreshAuthManager(IterableApi.getInstance()));
+        server.enqueue(jwtErrorResponse());
+        server.enqueue(new MockResponse().setResponseCode(200)
+                .setBody("{\"" + IterableConstants.KEY_AUTO_RETRY + "\": true}"));
+
+        IterableApi.getInstance().fetchRemoteConfiguration();
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS));
+        RecordedRequest retried = server.takeRequest(1, TimeUnit.SECONDS);
+        assertNotNull(retried);
+        assertTrue(retried.getRequestUrl().toString().contains("/getRemoteConfiguration"));
+        assertEquals(IterableConstants.HEADER_SDK_AUTH_FORMAT + ImmediateRefreshAuthManager.FRESH_TOKEN,
+                retried.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION));
+        shadowOf(getMainLooper()).idle();
+
+        assertTrue(IterableApi.getInstance().remoteRetryConfig.isAutoRetryEnabled());
+        assertTrue(storedAutoRetry());
+    }
+
+    @Test
+    public void testUpdateEmailHandlersIgnoreJwtRefreshRetryResult() throws Exception {
+        initWithEmailAndImmediateRefresh();
+        server.enqueue(jwtErrorResponse());
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        IterableHelper.SuccessHandler success = mock(IterableHelper.SuccessHandler.class);
+        IterableHelper.FailureHandler failure = mock(IterableHelper.FailureHandler.class);
+
+        IterableApi.getInstance().updateEmail("new@email.com", success, failure);
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS));
+        RecordedRequest retried = server.takeRequest(1, TimeUnit.SECONDS);
+        assertNotNull(retried);
+        assertTrue(retried.getRequestUrl().toString().contains("/" + IterableConstants.ENDPOINT_UPDATE_EMAIL));
+        shadowOf(getMainLooper()).idle();
+
+        verify(failure, times(1)).onFailure(any(), any());
+        verify(success, never()).onSuccess(any());
+    }
+
+    private void initWithEmailAndImmediateRefresh() throws InterruptedException {
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder().setAutoPushRegistration(false).build());
+        IterableApi.getInstance().setEmail("test@email.com");
+        shadowOf(getMainLooper()).idle();
+        while (server.takeRequest(100, TimeUnit.MILLISECONDS) != null) { }
+        ReflectionHelpers.setField(IterableApi.getInstance(), "authManager",
+                new ImmediateRefreshAuthManager(IterableApi.getInstance()));
+    }
+
+    private static MockResponse jwtErrorResponse() {
+        return new MockResponse().setResponseCode(401)
+                .setBody("{\"code\": \"" + IterableNetworkRetryClassifier.ERROR_CODE_INVALID_JWT_PAYLOAD
+                        + "\", \"msg\": \"JWT token is expired\"}");
+    }
+
+    @Test
+    public void testPendingPushOpenOnLateInitUsesSavedAutoRetry() throws Exception {
+        IterableApi.initialize(getContext(), "apiKey");
+        IterableApi.getInstance().setEmail("test@email.com");
+        getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(IterableConstants.SHARED_PREFS_AUTO_RETRY_KEY, true)
+                .commit();
+        IterableRequestDispatcher dispatcher = mock(IterableRequestDispatcher.class);
+        // A fresh, uninitialized instance, like a cold start where the push open arrives before initialize.
+        IterableApi.sharedInstance = new IterableApi(mock(IterableInAppManager.class),
+                mock(IterableEmbeddedManager.class), new IterablePushRegistration(pushRegistrationExecutor));
+        IterableApi.sharedInstance.setRequestDispatcher(dispatcher);
+        IterableActionRunner.IterableActionRunnerImpl originalActionRunner = IterableActionRunner.instance;
+        IterableActionRunner.instance = mock(IterableActionRunner.IterableActionRunnerImpl.class);
+        when(IterableActionRunner.instance.dispatchAction(any(), any(), any()))
+                .thenReturn(IterableActionRunner.ActionDispatchResult.NOT_HANDLED);
+
+        try {
+            Intent intent = new Intent(IterableConstants.ACTION_PUSH_ACTION);
+            intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, IterableTestUtils.getResourceString("push_payload_custom_action.json"));
+            intent.putExtra(IterableConstants.ITERABLE_DATA_ACTION_IDENTIFIER, IterableConstants.ITERABLE_ACTION_DEFAULT);
+            new IterablePushActionReceiver().onReceive(getContext(), intent);
+            assertTrue(IterablePushNotificationUtil.hasPendingAction());
+            clearInvocations(dispatcher);
+
+            IterableNetworkRetryPolicy policy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+            // The late init sends the pending push open, so the saved autoRetry has to be loaded before it.
+            IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                    .setAutoPushRegistration(false)
+                    .setNetworkRetryPolicy(policy)
+                    .build());
+
+            ArgumentCaptor<IterableApiRequest> captor = ArgumentCaptor.forClass(IterableApiRequest.class);
+            verify(dispatcher, atLeastOnce()).execute(captor.capture());
+            IterableApiRequest firstPushOpen = null;
+            for (IterableApiRequest request : captor.getAllValues()) {
+                if (IterableConstants.ENDPOINT_TRACK_PUSH_OPEN.equals(request.resourcePath)) {
+                    firstPushOpen = request;
+                    break;
+                }
+            }
+            assertNotNull(firstPushOpen);
+            assertSame(policy, firstPushOpen.getNetworkRetryPolicy());
+        } finally {
+            IterableActionRunner.instance = originalActionRunner;
+        }
+    }
+
+    // Request tests replace the client via setRequestDispatcher, so this checks the constructor's wiring too.
+    @Test
+    public void testApiClientSharesRetryConfigAndPolicyWithApi() {
+        IterableApi api = new IterableApi();
+        IterableNetworkRetryPolicy policy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+        api.config = new IterableConfig.Builder().setNetworkRetryPolicy(policy).build();
+        assertSame(api.remoteRetryConfig, api.apiClient.getRemoteRetryConfig());
+        assertSame(policy, api.apiClient.getNetworkRetryPolicy());
+
+        api.setRequestDispatcher(mock(IterableRequestDispatcher.class));
+        assertSame(api.remoteRetryConfig, api.apiClient.getRemoteRetryConfig());
+        assertSame(policy, api.apiClient.getNetworkRetryPolicy());
+    }
+
+    @Test
+    public void testOnlineRequestsGetNetworkRetryPolicyWhenRemoteAutoRetryIsOn() {
+        IterableRequestDispatcher dispatcher = mock(IterableRequestDispatcher.class);
+        IterableApi.sharedInstance.setRequestDispatcher(dispatcher);
+        IterableNetworkRetryPolicy policy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setAutoPushRegistration(false)
+                .setNetworkRetryPolicy(policy)
+                .build());
+        IterableApi.getInstance().setEmail("test@email.com");
+        IterableApi.getInstance().remoteRetryConfig.setAutoRetryEnabled(true);
+        clearInvocations(dispatcher);
+
+        IterableApi.getInstance().track("retriedEvent");
+
+        ArgumentCaptor<IterableApiRequest> captor = ArgumentCaptor.forClass(IterableApiRequest.class);
+        verify(dispatcher).execute(captor.capture());
+        assertEquals(IterableConstants.ENDPOINT_TRACK, captor.getValue().resourcePath);
+        assertSame(policy, captor.getValue().getNetworkRetryPolicy());
+    }
+
+    // A fresh holder anywhere here silently turns remote autoRetry off for stored requests.
+    @Test
+    public void testRemoteRetryConfigReachesTheOfflineProcessorAndTaskRunner() {
+        IterableNetworkRetryPolicy policy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true).build();
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setAutoPushRegistration(false).setNetworkRetryPolicy(policy).build());
+        IterableApi api = IterableApi.getInstance();
+        api.apiClient.setOfflineProcessingEnabled(true);
+
+        OfflineRequestProcessor processor = ReflectionHelpers.getField(api.apiClient, "offlineRequestProcessor");
+        try {
+            IterableTaskRunner taskRunner = ReflectionHelpers.getField(processor, "taskRunner");
+            assertSame(api.remoteRetryConfig, ReflectionHelpers.getField(processor, "remoteRetryConfig"));
+            assertSame(api.remoteRetryConfig, ReflectionHelpers.getField(taskRunner, "remoteRetryConfig"));
+            IterableApiClient.NetworkRetryPolicyProvider policyProvider =
+                    ReflectionHelpers.getField(processor, "networkRetryPolicyProvider");
+            assertSame("offline processor should use the config's network retry policy",
+                    policy, policyProvider.getNetworkRetryPolicy());
+        } finally {
+            processor.dispose();
+        }
     }
 
     //region Consent Logging Tests - Direct Unit Tests
