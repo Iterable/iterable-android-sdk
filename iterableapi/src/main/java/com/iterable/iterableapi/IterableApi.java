@@ -452,7 +452,7 @@ public class IterableApi {
         if (config.authHandler != null && authToken == null) {
             IterableLogger.w(TAG, "Cannot complete user login - JWT auth enabled but no validated authToken present");
             if (_setUserFailureCallbackHandler != null) {
-                _setUserFailureCallbackHandler.onFailure("JWT authentication is enabled but no valid authToken is available", null);
+                _setUserFailureCallbackHandler.onFailureResult(IterableResponseObject.localFailure("JWT authentication is enabled but no valid authToken is available"));
                 resetCallbackHandlers();
             }
             return;
@@ -772,15 +772,8 @@ public class IterableApi {
     private IterableHelper.FailureHandler getFailureHandler() {
         IterableHelper.FailureHandler wrappedFailureHandler = null;
         if (_setUserFailureCallbackHandler != null || (config.enableUnknownUserActivation && getVisitorUsageTracked() && config.identityResolution.getReplayOnVisitorToKnown())) {
-            final IterableHelper.FailureHandler originalFailureHandler = _setUserFailureCallbackHandler;
-            wrappedFailureHandler = (reason, data) -> {
-                trackConsentOnDeviceRegistration();
-
-                if (originalFailureHandler != null) {
-                    originalFailureHandler.onFailure(reason, data);
-                    resetCallbackHandlers();
-                }
-            };
+            wrappedFailureHandler = new SetUserFailureHandler(this::trackConsentOnDeviceRegistration,
+                    _setUserFailureCallbackHandler, this::resetCallbackHandlers);
         }
         return wrappedFailureHandler;
     }
@@ -1398,7 +1391,7 @@ public class IterableApi {
         if (message == null) {
             IterableLogger.e(TAG, "inAppConsume: message is null");
             if (failureHandler != null) {
-                failureHandler.onFailure("inAppConsume: message is null", null);
+                failureHandler.onFailureResult(IterableResponseObject.localFailure("inAppConsume: message is null"));
             }
             return true;
         }
@@ -1608,8 +1601,8 @@ public class IterableApi {
             IterableLogger.e(TAG, "The Iterable SDK must be initialized with email or userId before " +
                     "calling updateEmail");
             if (failureHandler != null) {
-                failureHandler.onFailure("The Iterable SDK must be initialized with email or " +
-                        "userId before calling updateEmail", null);
+                failureHandler.onFailureResult(IterableResponseObject.localFailure("The Iterable SDK must be initialized with email or " +
+                        "userId before calling updateEmail"));
             }
 
             return;

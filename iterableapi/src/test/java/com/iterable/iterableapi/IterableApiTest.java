@@ -1532,4 +1532,139 @@ public class IterableApiTest extends BaseTest {
 
     //endregion
 
+    //region Typed failures for setEmail/setUserId and local failures
+
+    private static class TypedRecorder implements IterableHelper.FailureHandler {
+        final List<IterableResponseObject.Failure> typed = new ArrayList<>();
+        final List<String> legacy = new ArrayList<>();
+        final List<Thread> threads = new ArrayList<>();
+
+        @Override
+        public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+            legacy.add(reason);
+        }
+
+        @Override
+        public void onFailureResult(@NonNull IterableResponseObject.Failure failure) {
+            typed.add(failure);
+            threads.add(Thread.currentThread());
+        }
+
+        IterableResponseObject.Failure single() {
+            assertTrue("legacy method called: " + legacy, legacy.isEmpty());
+            assertEquals(typed.toString(), 1, typed.size());
+            return typed.get(0);
+        }
+
+        void assertSingleLocalFailure(String reason) {
+            IterableResponseObject.Failure failure = single();
+            assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
+            assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+            assertEquals(reason, failure.getReason());
+            assertNull(failure.getHttpStatusCode());
+            assertNull(failure.getResponseJson());
+            assertFalse(((IterableResponseObject.TerminalFailure) failure).isRetriesExhausted());
+        }
+    }
+
+    private static final String BAD_PARAMS = "{\"msg\":\"Bad params\",\"code\":\"BadParams\"}";
+
+    private void failPushRegistrationAfterLogin(boolean useEmail, IterableHelper.FailureHandler handler) throws Exception {
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setPushIntegrationName("pushIntegration").setAutoPushRegistration(true).build());
+        shadowOf(getMainLooper()).idle();
+        if (useEmail) {
+            IterableApi.getInstance().setEmail("test@email.com", null, handler);
+        } else {
+            IterableApi.getInstance().setUserId("userId", null, handler);
+        }
+        server.enqueue(new MockResponse().setResponseCode(400).setBody(BAD_PARAMS));
+        IterableApi.getInstance().registerDeviceToken("token");
+        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+        assertTrue(request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
+        Thread.sleep(100);
+        shadowOf(getMainLooper()).idle();
+    }
+
+    @Test
+    public void testSetEmailAndSetUserIdPushRegistrationFailureIsTyped() throws Exception {
+        for (boolean useEmail : new boolean[]{true, false}) {
+            reInitIterableApi();
+            TypedRecorder recorder = new TypedRecorder();
+            failPushRegistrationAfterLogin(useEmail, recorder);
+            IterableResponseObject.Failure failure = recorder.single();
+            assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
+            assertEquals(IterableResponseObject.Category.CLIENT_ERROR, failure.getCategory());
+            assertEquals(Integer.valueOf(400), failure.getHttpStatusCode());
+            assertEquals("Bad params", failure.getReason());
+            assertEquals(getMainLooper().getThread(), recorder.threads.get(0));
+        }
+    }
+
+    @Test
+    public void testSetEmailAndSetUserIdPushRegistrationFailureLegacyArgs() throws Exception {
+        for (boolean useEmail : new boolean[]{true, false}) {
+            reInitIterableApi();
+            List<String> reasons = new ArrayList<>();
+            List<String> bodies = new ArrayList<>();
+            List<Thread> threads = new ArrayList<>();
+            failPushRegistrationAfterLogin(useEmail, (reason, data) -> {
+                reasons.add(reason);
+                bodies.add(String.valueOf(data));
+                threads.add(Thread.currentThread());
+            });
+            assertEquals(1, reasons.size());
+            assertEquals("Bad params", reasons.get(0));
+            assertEquals("{\"msg\":\"Bad params\",\"code\":\"BadParams\",\"httpStatusCode\":400}", bodies.get(0));
+            assertEquals(getMainLooper().getThread(), threads.get(0));
+        }
+    }
+
+    @Test
+    public void testSetEmailWithJwtAndNoTokenDeliversTypedLocalFailure() throws Exception {
+        IterableAuthHandler authHandler = mock(IterableAuthHandler.class);
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setAuthHandler(authHandler).setAutoPushRegistration(false).build());
+        TypedRecorder recorder = new TypedRecorder();
+        IterableApi.getInstance().setEmail("test@email.com", null, recorder);
+        IterableApi.getInstance().setAuthToken(null, true);
+        shadowOf(getMainLooper()).idle();
+        recorder.assertSingleLocalFailure("JWT authentication is enabled but no valid authToken is available");
+    }
+
+    @Test
+    public void testUpdateEmailBeforeLoginDeliversTypedLocalFailure() throws Exception {
+        IterableApi.initialize(getContext(), "apiKey");
+        TypedRecorder recorder = new TypedRecorder();
+        IterableApi.getInstance().updateEmail("new@email.com", null, recorder);
+        recorder.assertSingleLocalFailure("The Iterable SDK must be initialized with email or userId before calling updateEmail");
+
+        List<String> legacy = new ArrayList<>();
+        IterableApi.getInstance().updateEmail("new@email.com", null, (reason, data) -> legacy.add(reason + "|" + data));
+        assertEquals(1, legacy.size());
+        assertEquals("The Iterable SDK must be initialized with email or userId before calling updateEmail|null", legacy.get(0));
+    }
+
+    @Test
+    public void testInAppConsumeUnknownMessageDeliversTypedLocalFailure() throws Exception {
+        IterableApi.initialize(getContext(), "apiKey");
+        IterableApi.getInstance().setEmail("test@email.com");
+        TypedRecorder recorder = new TypedRecorder();
+        IterableApi.getInstance().inAppConsume("unknownMessageId", null, recorder);
+        recorder.assertSingleLocalFailure("inAppConsume: message is null");
+    }
+
+    @Test
+    public void testEmptyInAppManagerDeliversTypedLocalFailure() {
+        EmptyInAppManager manager = new EmptyInAppManager();
+        TypedRecorder setRead = new TypedRecorder();
+        manager.setRead(mock(IterableInAppMessage.class), true, null, setRead);
+        setRead.assertSingleLocalFailure("Iterable SDK is not initialized");
+        TypedRecorder remove = new TypedRecorder();
+        manager.removeMessage(mock(IterableInAppMessage.class), null, null, null, remove);
+        remove.assertSingleLocalFailure("Iterable SDK is not initialized");
+    }
+
+    //endregion
+
 }

@@ -13,6 +13,10 @@ public abstract class IterableResponseObject {
     IterableResponseObject() {
     }
 
+    static TerminalFailure localFailure(@NonNull String reason) {
+        return new TerminalFailure(reason, null, null, null, Category.SDK, false);
+    }
+
     /**
      * What caused a failure. New values may be added in later versions, so keep an else or default branch
      * when you switch on it.
@@ -28,7 +32,7 @@ public abstract class IterableResponseObject {
         AUTH,
         /** The server rejected the request (4xx), including a 401 for an invalid API key. */
         CLIENT_ERROR,
-        /** The SDK could not send the request or could not use the response. */
+        /** The SDK didn't send the request, for example because it isn't initialized, or couldn't use the response. */
         SDK
     }
 
@@ -106,7 +110,7 @@ public abstract class IterableResponseObject {
     }
 
     /**
-     * The SDK won't send this request again.
+     * The SDK won't send this request again, or, for a failure it found before sending, won't send it at all.
      */
     public static final class TerminalFailure extends Failure {
         private final boolean retriesExhausted;
