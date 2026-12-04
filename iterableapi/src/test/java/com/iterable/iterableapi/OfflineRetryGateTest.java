@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
-import okhttp3.mockwebserver.SocketPolicy;
 
 import static android.os.Looper.getMainLooper;
 import static org.junit.Assert.assertEquals;
@@ -37,6 +36,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(TestRunner.class)
 public class OfflineRetryGateTest extends BaseTest {
+    private static final String PROTOCOL_HANDLERS = "java.protocol.handler.pkgs";
     private IterableTaskStorage storage;
     private IterableRemoteRetryConfig remoteRetryConfig;
     private IterableTaskRunner runner;
@@ -127,8 +127,28 @@ public class OfflineRetryGateTest extends BaseTest {
 
     @Test
     public void gateOff_postSendCode0_isKept() throws Exception {
-        assertKeptOn60SecondCadence(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), 0);
+        assertPostSendDropKept();
         assertFalse(responses.get(0).networkFailure);
+    }
+
+    // A MockWebServer disconnect costs about 6 s of real read timeouts, so the drop comes from the failing:// handler.
+    void assertPostSendDropKept() throws Exception {
+        String previous = System.getProperty(PROTOCOL_HANDLERS);
+        System.setProperty(PROTOCOL_HANDLERS, com.iterable.iterableapi.testprotocol.failing.Handler.PACKAGES);
+        try {
+            IterableApi.overrideURLEndpointPath("failing://dropped/");
+            send();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PROTOCOL_HANDLERS);
+            } else {
+                System.setProperty(PROTOCOL_HANDLERS, previous);
+            }
+            IterableApi.overrideURLEndpointPath(server.url("").toString());
+        }
+
+        assertEquals(0, lastResponse().responseCode);
+        assertKeptOn60SecondCadence();
     }
 
     @Test
@@ -248,7 +268,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertKeptOn60SecondCadence(minus1Response(), -1);
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302), 302);
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(600), 600);
-        assertKeptOn60SecondCadence(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), 0);
+        assertPostSendDropKept();
 
         List<ShadowLog.LogItem> warnings = warnings();
         assertEquals(1, warnings.size());
