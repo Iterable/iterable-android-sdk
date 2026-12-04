@@ -148,6 +148,7 @@ public class OfflineRetryGateTest extends BaseTest {
         }
 
         assertEquals(0, lastResponse().responseCode);
+        assertTrue("drop not reported as after the send", lastResponse().networkError);
         assertKeptOn60SecondCadence();
     }
 
