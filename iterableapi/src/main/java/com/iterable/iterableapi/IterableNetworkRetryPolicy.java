@@ -7,7 +7,9 @@ import androidx.annotation.NonNull;
  * The policy applies to online requests once it is enabled and the project's remote {@code autoRetry}
  * setting is on; otherwise (the default) the SDK's existing request retry behaviour is unchanged.
  * With the policy enabled (retry enabled and the remote {@code autoRetry} on), a stored offline request that gets
- * a failed 2xx response is deleted.
+ * a server error (5xx) or a connection error before it was sent is retried at this interval, within
+ * {@link #getMaxAttempts()} and {@link #getTotalDeadline()}, once per app process; after that it stays queued and is
+ * re-sent every 60 seconds. A stored offline request that gets a failed 2xx response is deleted.
  * A POST request, like a tracked event or purchase, is only retried for a connection error or a timeout if it
  * failed before it was sent, for example on a DNS failure, a refused connection or a connect timeout. A POST
  * that times out or loses its connection after it was sent isn't retried, since the server may already have it.

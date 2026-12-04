@@ -1,5 +1,6 @@
 package com.iterable.iterableapi;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.iterable.iterableapi.unit.TestRunner;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -44,6 +46,7 @@ public class OfflineRetryGateTest extends BaseTest {
     private IterableNetworkRetryPolicy localPolicy = IterableNetworkRetryPolicy.DEFAULT;
     private final AtomicBoolean deleted = new AtomicBoolean();
     private Runnable beforeSend = () -> { };
+    private long clockSkewMillis;
     private final List<IterableApiResponse> responses = new ArrayList<>();
 
     @Before
@@ -64,7 +67,11 @@ public class OfflineRetryGateTest extends BaseTest {
             deleted.set(true);
             return null;
         }).when(storage).deleteTask(anyString());
+        remoteRetryConfig = new IterableRemoteRetryConfig();
+        runner = newRunner();
+    }
 
+    IterableTaskRunner newRunner() {
         IterableActivityMonitor activityMonitor = mock(IterableActivityMonitor.class);
         IterableNetworkConnectivityManager network = mock(IterableNetworkConnectivityManager.class);
         HealthMonitor healthMonitor = mock(HealthMonitor.class);
@@ -77,12 +84,14 @@ public class OfflineRetryGateTest extends BaseTest {
                     runnable.run();
                 },
                 Runnable::run,
-                (runnable, delayMs) -> runnable.run()
+                Runnable::run,
+                (runnable, delayMs) -> runnable.run(),
+                () -> SystemClock.elapsedRealtime() + clockSkewMillis
         );
-        remoteRetryConfig = new IterableRemoteRetryConfig();
-        runner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
+        IterableTaskRunner newRunner = new IterableTaskRunner(storage, activityMonitor, network, healthMonitor,
                 new ApiEndpointClassification(), dispatcher, remoteRetryConfig, () -> localPolicy);
-        runner.addTaskCompletedListener((taskId, result, response) -> responses.add(response));
+        newRunner.addTaskCompletedListener((taskId, result, response) -> responses.add(response));
+        return newRunner;
     }
 
     @After
@@ -223,22 +232,11 @@ public class OfflineRetryGateTest extends BaseTest {
     @Test
     public void gateOn_429_isKeptWithoutWarning() throws Exception {
         enableGate();
-        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(429), 429);
+        server.enqueue(new MockResponse().setResponseCode(429));
+        send();
+        assertEquals(429, lastResponse().responseCode);
         assertEquals(0, warnings().size());
-    }
-
-    @Test
-    public void gateOn_preSendNetworkFailure_isKeptWithoutWarning() throws Exception {
-        enableGate();
-        assertPreSendFailureKept();
-        assertEquals(0, warnings().size());
-    }
-
-    @Test
-    public void gateOn_5xx_isKeptOnThe60SecondCadenceWithoutWarning() throws Exception {
-        enableGate();
-        assertKeptOn60SecondCadence(new MockResponse().setResponseCode(500), 500);
-        assertEquals(0, warnings().size());
+        assertKeptOn60SecondCadence();
     }
 
     @Test
@@ -292,6 +290,203 @@ public class OfflineRetryGateTest extends BaseTest {
         assertEquals(1, warnings.size());
         assertFalse(warnings.get(0).msg.contains("secret-body"));
         assertFalse(warnings.get(0).msg.contains("Received non-200"));
+    }
+
+    @Test
+    public void gateOn_5xx_burstsUpToMaxAttemptsThenWarnsOnceAndStaysOnThe60SecondCadence() throws Exception {
+        enableGate();
+        enqueue(503, 8);
+        send();
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        verify(storage, never()).deleteTask(anyString());
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0).msg, warnings.get(0).msg.contains(task.id));
+        assertTrue(warnings.get(0).msg, warnings.get(0).msg.endsWith("response code 503"));
+    }
+
+    @Test
+    public void gateOn_preSendNetworkFailure_bursts() throws Exception {
+        enableGate();
+        MockWebServer closed = new MockWebServer();
+        closed.start();
+        IterableApi.overrideURLEndpointPath(closed.url("").toString());
+        closed.shutdown();
+        send();
+        assertTrue(lastResponse().networkFailure);
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+        assertEquals(1, warnings().size());
+    }
+
+    @Test
+    public void gateOn_burstStopsWhenTheNextStartWouldMissTheDeadlineMargin() throws Exception {
+        enableGate();
+        assertSecondSendAtElapsedMillisBurstsAgain(57_500, true);
+        task = newTask();
+        assertSecondSendAtElapsedMillisBurstsAgain(57_501, false);
+    }
+
+    void assertSecondSendAtElapsedMillisBurstsAgain(long elapsedMillis, boolean burstsAgain) throws Exception {
+        AtomicInteger sendCount = new AtomicInteger();
+        beforeSend = () -> {
+            if (sendCount.incrementAndGet() == 2) {
+                clockSkewMillis += elapsedMillis - 2_000;
+            }
+        };
+        enqueue(503, 3);
+        send();
+        assertNextSendAfter(2_000);
+        if (burstsAgain) {
+            assertNextSendAfter(2_000);
+        } else {
+            assertNextSendAfter(60_000);
+        }
+    }
+
+    @Test
+    public void gateOn_429_refundsTheAttemptAndKeepsTheBurstGoing() throws Exception {
+        enableGate(3);
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(429));
+        enqueue(503, 4);
+        send();
+        assertNextSendAfter(2_000);
+        assertNextSendAfter(60_000);
+        assertBurstSends(1);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_401_refundsTheAttemptAndKeepsTheBurstGoing() throws Exception {
+        enableGate(3);
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(401));
+        enqueue(503, 4);
+        send();
+        assertNextSendAfter(2_000);
+        assertEquals(401, lastResponse().responseCode);
+        runner.onAuthTokenReady();
+        idle();
+        assertEquals(3, responses.size());
+        assertBurstSends(1);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_noBurstSendCountsAsAnAttemptWithoutUsingTheBurst() throws Exception {
+        enableGate(5);
+        server.enqueue(new MockResponse().setResponseCode(302));
+        enqueue(503, 6);
+        send();
+        assertNextSendAfter(60_000);
+        assertBurstSends(3);
+        assertNextSendAfter(60_000);
+        assertEquals(1, warnings().size());
+    }
+
+    @Test
+    public void gateOn_runNowDuringABurstSendsOnceAndCountsTheSend() throws Exception {
+        enableGate();
+        enqueue(503, 7);
+        send();
+        advance(1_000);
+        send();
+        assertEquals(2, server.getRequestCount());
+        advance(1_000);
+        assertEquals("no extra send from the replaced burst retry", 2, server.getRequestCount());
+        advance(1_000);
+        assertEquals(3, server.getRequestCount());
+        assertBurstSends(2);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_deletingATaskClearsItsBurst() throws Exception {
+        enableGate();
+        exhaustBurst();
+        sendTo(task, new MockResponse().setResponseCode(400));
+        assertTrue(deleted.get());
+        deleted.set(false);
+        enqueue(503, 2);
+        send();
+        assertBurstSends(1);
+    }
+
+    @Test
+    public void gateOn_newRunnerGivesAFreshBurst() throws Exception {
+        enableGate();
+        exhaustBurst();
+        runner.dispose();
+        idle();
+        runner = newRunner();
+        enqueue(503, 2);
+        send();
+        assertBurstSends(1);
+    }
+
+    @Test
+    public void gateOn_tasksHaveIndependentBursts() throws Exception {
+        enableGate();
+        IterableTask first = task;
+        exhaustBurst();
+        task = newTask();
+        enqueue(503, 5);
+        send();
+        assertBurstSends(4);
+        task = first;
+        enqueue(503, 2);
+        send();
+        assertNextSendAfter(60_000);
+        assertEquals(2, warnings().size());
+    }
+
+    @Test
+    public void gateOff_5xx_neverBursts() throws Exception {
+        enqueue(503, 2);
+        send();
+        assertNextSendAfter(60_000);
+        assertEquals(0, warnings().size());
+    }
+
+    void exhaustBurst() {
+        enqueue(503, 6);
+        send();
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+    }
+
+    void enqueue(int code, int count) {
+        for (int i = 0; i < count; i++) {
+            server.enqueue(new MockResponse().setResponseCode(code));
+        }
+    }
+
+    void assertBurstSends(int count) {
+        for (int i = 0; i < count; i++) {
+            assertNextSendAfter(2_000);
+        }
+    }
+
+    void assertNextSendAfter(long millis) {
+        int sent = responses.size();
+        advance(millis - 1);
+        assertEquals("no send before " + millis + " ms", sent, responses.size());
+        advance(1);
+        assertEquals("send at " + millis + " ms", sent + 1, responses.size());
+    }
+
+    void advance(long millis) {
+        looper().idleFor(Duration.ofMillis(millis));
+        idle();
+    }
+
+    void enableGate(int maxAttempts) {
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        localPolicy = new IterableNetworkRetryPolicy.Builder().setRetryEnabled(true)
+                .setMaxAttempts(maxAttempts).setTotalDeadline(600).build();
     }
 
     void enableGate() {

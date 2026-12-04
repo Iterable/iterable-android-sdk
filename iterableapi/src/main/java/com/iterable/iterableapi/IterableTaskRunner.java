@@ -14,8 +14,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 
 class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Handler.Callback, IterableNetworkConnectivityManager.IterableNetworkMonitorListener, IterableActivityMonitor.AppStateCallback, IterableAuthManager.AuthTokenReadyListener {
     private static final String TAG = "IterableTaskRunner";
@@ -29,6 +29,8 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     private final IterableApiClient.NetworkRetryPolicyProvider networkRetryPolicyProvider;
 
     private static final int RETRY_INTERVAL_SECONDS = 60;
+    private static final long RETRY_INTERVAL_MILLIS = RETRY_INTERVAL_SECONDS * 1000L;
+    private static final long NO_RETRY = -1L;
 
     private static final int OPERATION_PROCESS_TASKS = 100;
 
@@ -51,8 +53,19 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     // Tracks whether processing is paused due to a JWT auth failure
     private volatile boolean isPausedForAuth = false;
 
-    // Confined to the handler thread.
-    private final Set<String> warnedTaskIds = new HashSet<>();
+    private static final class RetryState {
+        final long firstSendMillis;
+        int attempts;
+        boolean burstOver;
+        boolean warned;
+
+        RetryState(long firstSendMillis) {
+            this.firstSendMillis = firstSendMillis;
+        }
+    }
+
+    // Keyed by task id and confined to the handler thread; in memory only, so a new process gets a fresh burst.
+    private final Map<String, RetryState> retryStates = new HashMap<>();
 
     IterableTaskRunner(IterableTaskStorage taskStorage,
                        IterableActivityMonitor activityMonitor,
@@ -144,12 +157,12 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         handler.sendEmptyMessage(OPERATION_PROCESS_TASKS);
     }
 
-    private void scheduleRetry() {
+    private void scheduleRetry(long delayMillis) {
         if (disposed) {
             return;
         }
         handler.removeMessages(OPERATION_PROCESS_TASKS);
-        handler.sendEmptyMessageDelayed(OPERATION_PROCESS_TASKS, RETRY_INTERVAL_SECONDS * 1000);
+        handler.sendEmptyMessageDelayed(OPERATION_PROCESS_TASKS, delayMillis);
     }
 
     @WorkerThread
@@ -223,6 +236,15 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
+        if (retryPolicy != null) {
+            RetryState state = retryStates.get(task.id);
+            if (state == null) {
+                state = new RetryState(requestDispatcher.elapsedRealtimeMillis());
+                retryStates.put(task.id, state);
+            }
+            state.attempts++;
+        }
+
         try {
             // Use the current live auth token instead of the stale one stored in the DB.
             // The token in the DB was captured at queue time and may have since expired.
@@ -256,6 +278,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     ) {
         requestInFlight = false;
         TaskResult result = TaskResult.FAILURE;
+        long retryDelayMillis = RETRY_INTERVAL_MILLIS;
 
         if (response != null) {
             if (response.success) {
@@ -266,6 +289,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                         "JWT auth failure on task " + task.id
                                 + ". Retaining task and pausing processing."
                 );
+                refundAttempt(task);
                 IterableApi.getInstance().getAuthManager().setAuthTokenInvalid();
                 isPausedForAuth = true;
                 taskStorage.updateIsProcessing(task.id, false);
@@ -273,7 +297,10 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                 finishDisposeIfNeeded();
                 return;
             } else if (retryPolicy != null) {
-                result = gatedFailureResult(task, response);
+                retryDelayMillis = gatedRetryDelayMillis(task, response, retryPolicy);
+                if (retryDelayMillis != NO_RETRY) {
+                    result = TaskResult.RETRY;
+                }
             } else if (!isPermanentFailure(response)) {
                 result = TaskResult.RETRY;
             }
@@ -282,9 +309,9 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         callTaskCompletedListeners(task.id, result, response);
         if (result == TaskResult.RETRY) {
             taskStorage.updateIsProcessing(task.id, false);
-            scheduleRetry();
+            scheduleRetry(retryDelayMillis);
         } else {
-            warnedTaskIds.remove(task.id);
+            retryStates.remove(task.id);
             taskStorage.deleteTask(task.id);
             runNow();
         }
@@ -292,17 +319,39 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     }
 
     @WorkerThread
-    private TaskResult gatedFailureResult(@NonNull IterableTask task, @NonNull IterableApiResponse response) {
+    private long gatedRetryDelayMillis(@NonNull IterableTask task, @NonNull IterableApiResponse response,
+                                       @NonNull IterableNetworkRetryPolicy retryPolicy) {
         IterableNetworkRetryClassifier.OfflineAction action = IterableNetworkRetryClassifier.classifyOffline(response);
         if (action == IterableNetworkRetryClassifier.OfflineAction.DELETE) {
-            return TaskResult.FAILURE;
+            return NO_RETRY;
         }
-        if (action == IterableNetworkRetryClassifier.OfflineAction.KEEP_NO_BURST
-                && response.responseCode != 429 && warnedTaskIds.add(task.id)) {
+        if (response.responseCode == 429) {
+            refundAttempt(task);
+            return RETRY_INTERVAL_MILLIS;
+        }
+        RetryState state = retryStates.get(task.id);
+        if (action == IterableNetworkRetryClassifier.OfflineAction.KEEP_BURST && state != null && !state.burstOver) {
+            IterableNetworkRetryClassifier classifier = new IterableNetworkRetryClassifier(retryPolicy);
+            if (classifier.shouldRetry(IterableNetworkRetryClassifier.Outcome.RETRIABLE, state.attempts,
+                    state.firstSendMillis, requestDispatcher.elapsedRealtimeMillis())) {
+                return classifier.delayMillis();
+            }
+            state.burstOver = true;
+        }
+        if (state != null && !state.warned) {
+            state.warned = true;
             IterableLogger.w(TAG, "Offline task " + task.id + " (" + task.name
                     + ") stays queued on the 60 s cadence without a retry burst, response code " + response.responseCode);
         }
-        return TaskResult.RETRY;
+        return RETRY_INTERVAL_MILLIS;
+    }
+
+    @WorkerThread
+    private void refundAttempt(@NonNull IterableTask task) {
+        RetryState state = retryStates.get(task.id);
+        if (state != null && state.attempts > 0) {
+            state.attempts--;
+        }
     }
 
     JSONObject getTaskDataWithDate(IterableTask task) {
@@ -366,6 +415,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     private void finishDispose() {
         handler.removeCallbacksAndMessages(null);
         taskCompletedListeners.clear();
+        retryStates.clear();
         networkThread.quitSafely();
     }
 }
