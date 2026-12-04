@@ -365,7 +365,7 @@ class IterableTaskStorage {
                 ? database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " IS NULL", null)
                 : database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " =?", new String[]{id});
         IterableLogger.v(TAG, "Deleted entry - " + numberOfEntriesDeleted);
-        return numberOfEntriesDeleted > 0;
+        return true;
     }
 
     /**
