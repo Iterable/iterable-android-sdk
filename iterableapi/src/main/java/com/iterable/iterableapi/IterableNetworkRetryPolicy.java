@@ -7,11 +7,15 @@ import androidx.annotation.NonNull;
  * The policy applies to online requests once it is enabled and the project's remote {@code autoRetry}
  * setting is on; otherwise (the default) the SDK's existing request retry behaviour is unchanged.
  * With the policy enabled (retry enabled and the remote {@code autoRetry} on), a stored offline request that gets
- * a failed 2xx response is deleted.
+ * a server error (5xx) or a connection error before it was sent is retried at this interval, within
+ * {@link #getMaxAttempts()} and {@link #getTotalDeadline()}, one burst until the app restarts; the deadline starts at its first such
+ * error. After that it stays queued and is re-sent every 60 seconds. A stored offline request that gets a failed 2xx
+ * response is deleted.
  * A POST request, like a tracked event or purchase, is only retried for a connection error or a timeout if it
  * failed before it was sent, for example on a DNS failure, a refused connection or a connect timeout. A POST
  * that times out or loses its connection after it was sent isn't retried, since the server may already have it.
- * A POST that gets a server error (5xx) is still retried.
+ * A POST that gets a server error (5xx) is still retried. A stored offline POST that fails after it was sent is still
+ * re-sent every 60 seconds.
  * GET requests are retried for all of these errors.
  * A request re-sent after a JWT authorization failure is handled by the auth retry path, so the re-send is not
  * limited by {@link #getMaxAttempts()} or {@link #getTotalDeadline()}. Network retries after it continue
@@ -46,7 +50,9 @@ public final class IterableNetworkRetryPolicy {
     }
 
     /**
-     * Total number of attempts per request, including the first one.
+     * Total number of attempts per request, including the first one. For a stored offline request, the count
+     * starts at its first server error (5xx) or connection error before it was sent, and 401 and 429 responses
+     * don't count.
      */
     public int getMaxAttempts() {
         return maxAttempts;
@@ -58,7 +64,8 @@ public final class IterableNetworkRetryPolicy {
     }
 
     /**
-     * Maximum time in seconds from the start of the first attempt to the start of the last retry.
+     * Maximum time in seconds from the start of the first attempt to the start of the last retry. For a stored
+     * offline request, it starts at its first server error (5xx) or connection error before it was sent.
      * A retry is only approved if it would start at least 0.5 seconds before the deadline, so a non-zero
      * deadline under 0.5 seconds never retries. 0 means no deadline.
      */
