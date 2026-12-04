@@ -23,6 +23,7 @@ import okhttp3.mockwebserver.MockWebServer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -171,19 +172,35 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     private void assertNullApiKeyRequestFailsWithoutCrash() throws Exception {
-        List<String> failures = new ArrayList<>();
+        List<IterableResponseObject.Failure> failures = new ArrayList<>();
         List<JSONObject> successes = new ArrayList<>();
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
         scheduler.scheduleTask(new IterableApiRequest(null, IterableConstants.ENDPOINT_TRACK_PUSH_OPEN,
-                new JSONObject(), "POST", null, null, null), successes::add, (reason, data) -> failures.add(reason));
+                new JSONObject(), "POST", null, null, null), successes::add, new IterableHelper.FailureHandler() {
+                    @Override
+                    public void onFailure(String reason, JSONObject data) {
+                        throw new AssertionError("legacy method called");
+                    }
+
+                    @Override
+                    public void onFailureResult(IterableResponseObject.Failure failure) {
+                        failures.add(failure);
+                    }
+                });
         scheduler.scheduleTask(new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
                 null, null, null), null, null);
         drainLoopers();
 
         assertNoThreadErrors();
         assertEquals(1, failures.size());
+        IterableResponseObject.TerminalFailure failure = (IterableResponseObject.TerminalFailure) failures.get(0);
+        assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+        assertEquals("Offline task could not be processed", failure.getReason());
+        assertNull(failure.getHttpStatusCode());
+        assertNull(failure.getResponseJson());
+        assertFalse(failure.isRetriesExhausted());
         assertTrue("dropped request reported success", successes.isEmpty());
         assertEquals(1, server.getRequestCount());
         assertEquals("/api/test", server.takeRequest().getPath());

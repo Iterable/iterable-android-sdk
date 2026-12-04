@@ -195,7 +195,8 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         failureCallbackMap.remove(taskId);
         if (response == null) {
             if (onFailure != null) {
-                onFailure.onFailure("Offline task could not be processed", null);
+                onFailure.onFailureResult(new IterableResponseObject.TerminalFailure("Offline task could not be processed",
+                        null, null, null, IterableResponseObject.Category.SDK, false));
             }
         } else if (response.success) {
             if (onSuccess != null) {
@@ -203,8 +204,20 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
             }
         } else {
             if (onFailure != null) {
-                onFailure.onFailure(response.errorMessage, response.responseJson);
+                onFailure.onFailureResult(storedTaskFailure(result, response));
             }
         }
+    }
+
+    // The subtype follows what the runner did with the task; the policy never deletes a task for running out of retries.
+    @NonNull
+    private static IterableResponseObject.Failure storedTaskFailure(IterableTaskRunner.TaskResult result,
+                                                                    @NonNull IterableApiResponse response) {
+        boolean kept = result == IterableTaskRunner.TaskResult.RETRY;
+        // The runner keeps a 401 only when it pauses for a new JWT.
+        IterableResponseObject.Category category = kept && response.responseCode == 401
+                ? IterableResponseObject.Category.AUTH
+                : IterableNetworkRetryClassifier.categoryOf(response);
+        return IterableNetworkRetryClassifier.toFailure(response, kept, category, false);
     }
 }

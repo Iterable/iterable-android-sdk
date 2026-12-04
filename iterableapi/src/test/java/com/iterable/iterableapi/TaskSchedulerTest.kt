@@ -2,11 +2,14 @@ package com.iterable.iterableapi
 
 import com.iterable.iterableapi.unit.TestRunner
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.any
-import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
@@ -111,7 +114,23 @@ class TaskSchedulerTest {
             )
         )
 
-        verify(failure).onFailure(eq("Bad request"), eq(responseData))
+        val captor = ArgumentCaptor.forClass(IterableResponseObject.Failure::class.java)
+        verify(failure).onFailureResult(captor.capture())
+        assertTrue(captor.value is IterableResponseObject.TerminalFailure)
+        assertEquals("Bad request", captor.value.reason)
+        assertSame(responseData, captor.value.responseJson)
+    }
+
+    @Test
+    fun `a stored request that could not be processed gets the same legacy reason and no JSON`() {
+        val calls = mutableListOf<Pair<String, JSONObject?>>()
+        TaskScheduler.failureCallbackMap["task-id"] =
+            IterableHelper.FailureHandler { reason, data -> calls.add(reason to data) }
+
+        taskScheduler.onTaskCompleted("task-id", IterableTaskRunner.TaskResult.FAILURE, null)
+        taskScheduler.onTaskCompleted("task-id", IterableTaskRunner.TaskResult.FAILURE, null)
+
+        assertEquals(listOf<Pair<String, JSONObject?>>("Offline task could not be processed" to null), calls)
     }
 
     private fun request(
