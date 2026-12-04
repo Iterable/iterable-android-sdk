@@ -416,6 +416,16 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
+    public void gateOn_clearRetryStateGivesAFreshBurst() throws Exception {
+        enableGate();
+        exhaustBurst();
+        runner.clearRetryState();
+        enqueue(503, 2);
+        send();
+        assertBurstSends(1);
+    }
+
+    @Test
     public void gateOn_newRunnerGivesAFreshBurst() throws Exception {
         enableGate();
         exhaustBurst();

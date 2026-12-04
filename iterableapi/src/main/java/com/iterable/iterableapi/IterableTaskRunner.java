@@ -118,6 +118,13 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         });
     }
 
+    void clearRetryState() {
+        if (disposed) {
+            return;
+        }
+        handler.post(retryStates::clear);
+    }
+
     @Override
     public void onTaskCreated(IterableTask iterableTask) {
         runNow();

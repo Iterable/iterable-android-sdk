@@ -141,6 +141,7 @@ class OfflineRequestProcessor implements RequestProcessor {
     @Override
     public void onLogout(Context context) {
         taskStorage.deleteAllTasks();
+        taskRunner.clearRetryState();
     }
 
     boolean isRequestOfflineCompatible(String baseUrl) {
