@@ -76,6 +76,7 @@ public class OfflineRetryGateTest extends BaseTest {
         TaskScheduler.successCallbackMap.clear();
         TaskScheduler.failureCallbackMap.clear();
         runner = newRunner();
+        new TaskScheduler(storage, runner, mock(IterableRequestDispatcher.class));
     }
 
     IterableTaskRunner newRunner() {
@@ -672,21 +673,40 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void storedFailure_401Pause_deliversOneRetriableAuthFailure() throws Exception {
+    public void storedFailure_401Pause_isRetriableWithTheClassifierCategory() throws Exception {
         for (boolean gate : new boolean[] {false, true}) {
-            deleted.set(false);
-            task = newTask();
-            remoteRetryConfig.setAutoRetryEnabled(true);
-            localPolicy = gate ? enabledPolicy() : IterableNetworkRetryPolicy.DEFAULT;
-            List<IterableResponseObject.Failure> failures = recordStoredFailures();
-            server.enqueue(new MockResponse().setResponseCode(401));
-            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
-            send();
-            runner.onAuthTokenReady();
-            idle();
-            assertTrue(deleted.get());
-            assertOne(failures, IterableResponseObject.RetriableFailure.class, IterableResponseObject.Category.AUTH, 401);
+            assertPausedFailure(gate, new MockResponse().setResponseCode(401),
+                    IterableResponseObject.Category.CLIENT_ERROR);
+            assertPausedFailure(gate, jwt401(), IterableResponseObject.Category.AUTH);
         }
+    }
+
+    @Test
+    public void storedFailure_jwt401DeletedWithoutAutoRetry_isRetriableAuthBecauseTheAuthPathResends() throws Exception {
+        assertStoredFailure(jwt401(), IterableResponseObject.RetriableFailure.class,
+                IterableResponseObject.Category.AUTH, 401);
+        assertTrue(deleted.get());
+    }
+
+    void assertPausedFailure(boolean gate, MockResponse unauthorized, IterableResponseObject.Category category)
+            throws Exception {
+        deleted.set(false);
+        task = newTask();
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        localPolicy = gate ? enabledPolicy() : IterableNetworkRetryPolicy.DEFAULT;
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        server.enqueue(unauthorized);
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        assertFalse(deleted.get());
+        runner.onAuthTokenReady();
+        idle();
+        assertTrue(deleted.get());
+        assertOne(failures, IterableResponseObject.RetriableFailure.class, category, 401);
+    }
+
+    static MockResponse jwt401() {
+        return new MockResponse().setResponseCode(401).setBody("{\"code\":\"InvalidJwtPayload\"}");
     }
 
     @Test
@@ -736,7 +756,6 @@ public class OfflineRetryGateTest extends BaseTest {
                 deleted.set(false);
                 task = newTask();
                 List<Object[]> calls = new ArrayList<>();
-                new TaskScheduler(storage, runner, mock(IterableRequestDispatcher.class));
                 TaskScheduler.failureCallbackMap.put(task.id, (reason, data) -> calls.add(
                         new Object[] {reason, data, Looper.myLooper() == getMainLooper()}));
                 server.enqueue(response);
@@ -764,7 +783,6 @@ public class OfflineRetryGateTest extends BaseTest {
 
     List<IterableResponseObject.Failure> recordStoredFailures() {
         List<IterableResponseObject.Failure> failures = new ArrayList<>();
-        new TaskScheduler(storage, runner, mock(IterableRequestDispatcher.class));
         TaskScheduler.failureCallbackMap.put(task.id, new IterableHelper.FailureHandler() {
             @Override
             public void onFailure(String reason, JSONObject data) {

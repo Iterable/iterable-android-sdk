@@ -91,27 +91,21 @@ class IterableNetworkRetryClassifier {
         return Outcome.TERMINAL;
     }
 
-    // A JWT 401 is always retriable because the SDK refreshes the token and re-sends, online and offline.
+    // A JWT 401 is always retriable: the SDK re-sends it after a token refresh, or keeps the stored task paused.
     @NonNull
     static IterableResponseObject.Failure toFailure(@NonNull IterableApiResponse response, boolean willRetry, boolean retriesExhausted) {
         IterableResponseObject.Category category = categoryOf(response);
-        return toFailure(response, willRetry || category == IterableResponseObject.Category.AUTH, category, retriesExhausted);
-    }
-
-    @NonNull
-    static IterableResponseObject.Failure toFailure(@NonNull IterableApiResponse response, boolean retriable,
-                                                    @NonNull IterableResponseObject.Category category, boolean retriesExhausted) {
         Integer status = response.responseCode > 0 ? response.responseCode : null;
         Object code = response.responseJson != null ? response.responseJson.opt("code") : null;
         String iterableCode = code instanceof String ? (String) code : null;
-        if (retriable) {
+        if (willRetry || category == IterableResponseObject.Category.AUTH) {
             return new IterableResponseObject.RetriableFailure(response.errorMessage, status, response.responseJson, iterableCode, category);
         }
         return new IterableResponseObject.TerminalFailure(response.errorMessage, status, response.responseJson, iterableCode, category, retriesExhausted);
     }
 
     @NonNull
-    static IterableResponseObject.Category categoryOf(@NonNull IterableApiResponse response) {
+    private static IterableResponseObject.Category categoryOf(@NonNull IterableApiResponse response) {
         int code = response.responseCode;
         if (response.networkError) {
             return IterableResponseObject.Category.NETWORK;

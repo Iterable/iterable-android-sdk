@@ -209,15 +209,11 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         }
     }
 
-    // The subtype follows what the runner did with the task; the policy never deletes a task for running out of retries.
+    // Retriable when the runner kept the task, or for a JWT 401 that the auth path re-sends after the runner deletes it.
+    // The policy never deletes a task for running out of retries.
     @NonNull
     private static IterableResponseObject.Failure storedTaskFailure(IterableTaskRunner.TaskResult result,
                                                                     @NonNull IterableApiResponse response) {
-        boolean kept = result == IterableTaskRunner.TaskResult.RETRY;
-        // The runner keeps a 401 only when it pauses for a new JWT.
-        IterableResponseObject.Category category = kept && response.responseCode == 401
-                ? IterableResponseObject.Category.AUTH
-                : IterableNetworkRetryClassifier.categoryOf(response);
-        return IterableNetworkRetryClassifier.toFailure(response, kept, category, false);
+        return IterableNetworkRetryClassifier.toFailure(response, result == IterableTaskRunner.TaskResult.RETRY, false);
     }
 }
