@@ -50,7 +50,9 @@ public final class IterableNetworkRetryPolicy {
     }
 
     /**
-     * Total number of attempts per request, including the first one.
+     * Total number of attempts per request, including the first one. For a stored offline request, the count
+     * starts at its first server error (5xx) or connection error before it was sent, and 401 and 429 responses
+     * don't count.
      */
     public int getMaxAttempts() {
         return maxAttempts;
@@ -62,7 +64,8 @@ public final class IterableNetworkRetryPolicy {
     }
 
     /**
-     * Maximum time in seconds from the start of the first attempt to the start of the last retry.
+     * Maximum time in seconds from the start of the first attempt to the start of the last retry. For a stored
+     * offline request, it starts at its first server error (5xx) or connection error before it was sent.
      * A retry is only approved if it would start at least 0.5 seconds before the deadline, so a non-zero
      * deadline under 0.5 seconds never retries. 0 means no deadline.
      */

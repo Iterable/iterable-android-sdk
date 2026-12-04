@@ -16,7 +16,10 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -28,6 +31,7 @@ import static android.os.Looper.getMainLooper;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -563,6 +567,64 @@ public class OfflineRetryGateTest extends BaseTest {
         advance(1);
         assertEquals(2, server.getRequestCount());
         assertTrue(deleted.get());
+    }
+
+    @Test
+    public void gateOn_429_secondTaskIsNotSentAheadOfTheHeldHead() throws Exception {
+        enableGate();
+        IterableTask head = task;
+        IterableTask second = newTask();
+        List<IterableTask> queue = new ArrayList<>(Arrays.asList(head, second));
+        Set<String> processing = new HashSet<>();
+        when(storage.getNextScheduledTask()).thenAnswer(invocation -> {
+            for (IterableTask queued : queue) {
+                if (!processing.contains(queued.id)) {
+                    return queued;
+                }
+            }
+            return null;
+        });
+        when(storage.markTaskProcessingIfAvailable(anyString()))
+                .thenAnswer(invocation -> processing.add(invocation.getArgument(0)));
+        doAnswer(invocation -> {
+            if (!(Boolean) invocation.getArgument(1)) {
+                processing.remove(invocation.<String>getArgument(0));
+            }
+            return true;
+        }).when(storage).updateIsProcessing(anyString(), anyBoolean());
+        doAnswer(invocation -> {
+            String id = invocation.getArgument(0);
+            queue.removeIf(queued -> queued.id.equals(id));
+            processing.remove(id);
+            return null;
+        }).when(storage).deleteTask(anyString());
+        List<String> sentIds = new ArrayList<>();
+        runner.addTaskCompletedListener((taskId, result, response) -> sentIds.add(taskId));
+        server.enqueue(new MockResponse().setResponseCode(429));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        for (int i = 0; i < 5; i++) {
+            advance(10_000);
+            runner.onTaskCreated(null);
+            idle();
+        }
+        advance(9_999);
+        assertEquals(1, server.getRequestCount());
+        advance(1);
+        assertEquals(3, server.getRequestCount());
+        assertEquals(Arrays.asList(head.id, head.id, second.id), sentIds);
+    }
+
+    @Test
+    public void gateOn_clearRetryStateDuringA429Send_keepsTheTaskOnThe60SecondCadence() throws Exception {
+        enableGate();
+        beforeSend = runner::clearRetryState;
+        server.enqueue(new MockResponse().setResponseCode(429));
+        send();
+        beforeSend = () -> { };
+        assertEquals(429, lastResponse().responseCode);
+        assertKeptOn60SecondCadence();
     }
 
     @Test
