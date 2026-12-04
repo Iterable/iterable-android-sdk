@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 
 import static android.os.Looper.getMainLooper;
@@ -286,12 +287,20 @@ public class OfflineRetryGateTest extends BaseTest {
     @Test
     public void gateOn_noBurstKeep_warningLeavesOutBodyAndToken() throws Exception {
         enableGate();
+        task = newTask(new JSONObject().put("field", "secret-request-data"));
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_authToken", "secret-auth-token");
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302).setBody("secret-body"), 302);
 
+        RecordedRequest sent = server.takeRequest();
+        assertTrue("request sent without the token", sent.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION).contains("secret-auth-token"));
+        assertTrue("request sent without the data", sent.getBody().readUtf8().contains("secret-request-data"));
         List<ShadowLog.LogItem> warnings = warnings();
         assertEquals(1, warnings.size());
-        assertFalse(warnings.get(0).msg.contains("secret-body"));
-        assertFalse(warnings.get(0).msg.contains("Received non-200"));
+        String message = warnings.get(0).msg;
+        assertFalse("warning has the request data: " + message, message.contains("secret-request-data"));
+        assertFalse("warning has the auth token: " + message, message.contains("secret-auth-token"));
+        assertFalse("warning has the response body: " + message, message.contains("secret-body"));
+        assertFalse("warning has the response message: " + message, message.contains("Received non-200"));
     }
 
     void enableGate() {
@@ -372,8 +381,12 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     static IterableTask newTask() throws Exception {
+        return newTask(new JSONObject());
+    }
+
+    static IterableTask newTask(JSONObject data) throws Exception {
         IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK,
-                new JSONObject(), IterableApiRequest.POST, null, null, null);
+                data, IterableApiRequest.POST, null, null, null);
         return new IterableTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString());
     }
 
