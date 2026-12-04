@@ -191,7 +191,11 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         IterableHelper.FailureHandler onFailure = failureCallbackMap.get(taskId);
         successCallbackMap.remove(taskId);
         failureCallbackMap.remove(taskId);
-        if (response.success) {
+        if (response == null) {
+            if (onFailure != null) {
+                onFailure.onFailure("Offline task could not be processed", null);
+            }
+        } else if (response.success) {
             if (onSuccess != null) {
                 onSuccess.onSuccess(response.responseJson);
             }
