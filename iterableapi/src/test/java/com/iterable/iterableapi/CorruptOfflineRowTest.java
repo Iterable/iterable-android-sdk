@@ -179,8 +179,10 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     private void assertCorruptRowDroppedAndValidTaskSent(String corruptData, String corruptType) throws Exception {
+        List<String> failures = new ArrayList<>();
         insertRow("corrupt", 1000L, corruptData, corruptType);
         insertRow("valid", 2000L, validRequestData(), "API");
+        TaskScheduler.failureCallbackMap.put("corrupt", (reason, data) -> failures.add(reason));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
@@ -188,6 +190,9 @@ public class CorruptOfflineRowTest extends BaseTest {
         drainLoopers();
 
         assertNoThreadErrors();
+        assertEquals("failure callback of dropped row (type=" + corruptType + ") not called", 1, failures.size());
+        assertFalse("failure callback of dropped row still registered",
+                TaskScheduler.failureCallbackMap.containsKey("corrupt"));
         assertFalse("corrupt row left at head of queue", rowExists("corrupt"));
         assertFalse("valid task not processed", rowExists("valid"));
         assertEquals("valid task behind corrupt row not sent", 1, server.getRequestCount());
