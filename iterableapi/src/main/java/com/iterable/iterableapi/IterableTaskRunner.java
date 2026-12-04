@@ -54,14 +54,10 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
     private volatile boolean isPausedForAuth = false;
 
     private static final class RetryState {
-        final long firstSendMillis;
+        long burstStartMillis = -1;
         int attempts;
         boolean burstOver;
         boolean warned;
-
-        RetryState(long firstSendMillis) {
-            this.firstSendMillis = firstSendMillis;
-        }
     }
 
     // Keyed by task id and confined to the handler thread; in memory only, so a new process gets a fresh burst.
@@ -246,7 +242,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         if (retryPolicy != null) {
             RetryState state = retryStates.get(task.id);
             if (state == null) {
-                state = new RetryState(requestDispatcher.elapsedRealtimeMillis());
+                state = new RetryState();
                 retryStates.put(task.id, state);
             }
             state.attempts++;
@@ -338,17 +334,24 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         }
         RetryState state = retryStates.get(task.id);
         if (action == IterableNetworkRetryClassifier.OfflineAction.KEEP_BURST && state != null && !state.burstOver) {
+            long now = requestDispatcher.elapsedRealtimeMillis();
+            if (state.burstStartMillis < 0) {
+                state.burstStartMillis = now;
+                state.attempts = 1;
+            }
             IterableNetworkRetryClassifier classifier = new IterableNetworkRetryClassifier(retryPolicy);
             if (classifier.shouldRetry(IterableNetworkRetryClassifier.Outcome.RETRIABLE, state.attempts,
-                    state.firstSendMillis, requestDispatcher.elapsedRealtimeMillis())) {
+                    state.burstStartMillis, now)) {
                 return classifier.delayMillis();
             }
             state.burstOver = true;
         }
         if (state != null && !state.warned) {
             state.warned = true;
-            IterableLogger.w(TAG, "Offline task " + task.id + " (" + task.name
-                    + ") stays queued on the 60 s cadence without a retry burst, response code " + response.responseCode);
+            String reason = state.burstOver ? "retry burst exhausted, retrying every 60 s"
+                    : "stays queued on the 60 s cadence without a retry burst";
+            IterableLogger.w(TAG, "Offline task " + task.id + " (" + task.name + ") " + reason
+                    + ", response code " + response.responseCode);
         }
         return RETRY_INTERVAL_MILLIS;
     }

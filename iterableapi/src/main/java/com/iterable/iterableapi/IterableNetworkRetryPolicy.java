@@ -8,12 +8,14 @@ import androidx.annotation.NonNull;
  * setting is on; otherwise (the default) the SDK's existing request retry behaviour is unchanged.
  * With the policy enabled (retry enabled and the remote {@code autoRetry} on), a stored offline request that gets
  * a server error (5xx) or a connection error before it was sent is retried at this interval, within
- * {@link #getMaxAttempts()} and {@link #getTotalDeadline()}, once per app process; after that it stays queued and is
- * re-sent every 60 seconds. A stored offline request that gets a failed 2xx response is deleted.
+ * {@link #getMaxAttempts()} and {@link #getTotalDeadline()}, once per app process; the deadline starts at its first such
+ * error. After that it stays queued and is re-sent every 60 seconds. A stored offline request that gets a failed 2xx
+ * response is deleted.
  * A POST request, like a tracked event or purchase, is only retried for a connection error or a timeout if it
  * failed before it was sent, for example on a DNS failure, a refused connection or a connect timeout. A POST
  * that times out or loses its connection after it was sent isn't retried, since the server may already have it.
- * A POST that gets a server error (5xx) is still retried.
+ * A POST that gets a server error (5xx) is still retried. A stored offline POST that fails after it was sent is still
+ * re-sent every 60 seconds.
  * GET requests are retried for all of these errors.
  * A request re-sent after a JWT authorization failure is handled by the auth retry path, so the re-send is not
  * limited by {@link #getMaxAttempts()} or {@link #getTotalDeadline()}. Network retries after it continue

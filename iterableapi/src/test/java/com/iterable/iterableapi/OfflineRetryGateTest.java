@@ -376,13 +376,13 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void gateOn_noBurstSendCountsAsAnAttemptWithoutUsingTheBurst() throws Exception {
+    public void gateOn_noBurstSendBeforeTheBurstDoesntUseTheBurst() throws Exception {
         enableGate(5);
         server.enqueue(new MockResponse().setResponseCode(302));
         enqueue(503, 6);
         send();
         assertNextSendAfter(60_000);
-        assertBurstSends(3);
+        assertBurstSends(4);
         assertNextSendAfter(60_000);
         assertEquals(1, warnings().size());
     }
@@ -451,6 +451,95 @@ public class OfflineRetryGateTest extends BaseTest {
         send();
         assertNextSendAfter(60_000);
         assertEquals(2, warnings().size());
+    }
+
+    @Test
+    public void gateOn_429First_thenA5xxStillGetsAFullBurst() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(429));
+        enqueue(503, 6);
+        send();
+        assertNextSendAfter(60_000);
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_401PauseFirst_thenA5xxStillGetsAFullBurst() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(401));
+        enqueue(503, 6);
+        send();
+        advance(60_000);
+        runner.onAuthTokenReady();
+        idle();
+        assertEquals(503, lastResponse().responseCode);
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_noBurstKeepFirst_thenA5xxStillGetsAFullBurst() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(302));
+        enqueue(503, 6);
+        send();
+        assertNextSendAfter(60_000);
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_noBurstSendsBeforeTheFirst5xx_dontUseUpTheBurstsAttempts() throws Exception {
+        enableGate();
+        server.enqueue(minus1Response());
+        send();
+        for (int i = 0; i < 3; i++) {
+            server.enqueue(minus1Response());
+            assertNextSendAfter(60_000);
+        }
+        enqueue(503, 6);
+        assertNextSendAfter(60_000);
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+    }
+
+    @Test
+    public void gateOn_deadlineIsMeasuredFromTheFirst5xxNotTheFirstSend() throws Exception {
+        enableGate();
+        assertBurstAfter429AtElapsedMillis(57_500, true);
+        task = newTask();
+        assertBurstAfter429AtElapsedMillis(57_501, false);
+    }
+
+    void assertBurstAfter429AtElapsedMillis(long elapsedMillis, boolean burstsAgain) {
+        AtomicInteger sendCount = new AtomicInteger();
+        beforeSend = () -> {
+            if (sendCount.incrementAndGet() == 3) {
+                clockSkewMillis += elapsedMillis - 2_000;
+            }
+        };
+        server.enqueue(new MockResponse().setResponseCode(429));
+        enqueue(503, 3);
+        send();
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(2_000);
+        assertNextSendAfter(burstsAgain ? 2_000 : 60_000);
+    }
+
+    @Test
+    public void gateOn_burstExhaustion_logsItsOwnWarningOnce() throws Exception {
+        enableGate();
+        enqueue(503, 8);
+        send();
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(1, warnings.size());
+        String message = warnings.get(0).msg;
+        assertTrue(message, message.contains("retry burst exhausted, retrying every 60 s"));
+        assertFalse(message, message.contains("without a retry burst"));
     }
 
     @Test
