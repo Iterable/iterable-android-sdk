@@ -409,18 +409,6 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void gateOn_noBurstSendBeforeTheBurstDoesntUseTheBurst() throws Exception {
-        enableGate(5);
-        server.enqueue(new MockResponse().setResponseCode(302));
-        enqueue(503, 6);
-        send();
-        assertNextSendAfter(60_000);
-        assertBurstSends(4);
-        assertNextSendAfter(60_000);
-        assertEquals(1, warnings().size());
-    }
-
-    @Test
     public void gateOn_runNowDuringABurstSendsOnceAndCountsTheSend() throws Exception {
         enableGate();
         enqueue(503, 7);
@@ -520,6 +508,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertNextSendAfter(60_000);
         assertBurstSends(4);
         assertNextSendAfter(60_000);
+        assertEquals("one warning per task across the 302 keep and the burst exhaustion", 1, warnings().size());
     }
 
     @Test
