@@ -240,6 +240,37 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     }
 
     @Test
+    public void testOpensRequeuedAfterALogoutMidFlushKeepTheCapAndDedupe() throws Exception {
+        previousSession(false);
+        freshProcess();
+        tap("a_noAction", "msg-1");
+        tap("a_noAction", "msg-2");
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        IterableApiClient apiClient = spy(IterableApi.sharedInstance.apiClient);
+        IterableApi.sharedInstance.apiClient = apiClient;
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            IterableApi.getInstance().setEmail(null);
+            for (int i = 2; i <= 11; i++) {
+                IterablePushNotificationUtil.handlePushAction(getContext(), pushIntent("a_noAction", "msg-" + i));
+            }
+            return null;
+        }).doCallRealMethod().when(apiClient).trackPushOpen(anyInt(), anyInt(), anyString(), anyBoolean(), any());
+        IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(1);
+        assertEquals("[msg-1:200:]", opens.toString());
+        ShadowLog.clear();
+        IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(11);
+        List<String> expected = new ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            expected.add("msg-" + i + ":200:");
+        }
+        assertEquals(expected.toString(), opens.toString());
+        assertFlushLogged("10 sent, 0 dropped over the limit of 10, 0 dropped after 24 hours");
+    }
+
+    @Test
     public void testJwtAppHoldsOpensUntilTheTokenArrives() throws Exception {
         for (String trigger : new String[]{"foreground", "tap", "initialize"}) {
             previousSession(false);
@@ -380,6 +411,11 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     }
 
     private void tap(String type, String messageId) throws Exception {
+        IterablePushNotificationUtil.handlePushAction(getContext(), pushIntent(type, messageId));
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+    }
+
+    private Intent pushIntent(String type, String messageId) throws Exception {
         JSONObject itbl = new JSONObject()
                 .put("campaignId", 111)
                 .put("templateId", 222)
@@ -397,8 +433,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         Intent intent = new Intent(IterableConstants.ACTION_PUSH_ACTION);
         intent.putExtra(IterableConstants.ITERABLE_DATA_ACTION_IDENTIFIER, IterableConstants.ITERABLE_ACTION_DEFAULT);
         intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, messageId == null ? "not-json" : itbl.toString());
-        IterablePushNotificationUtil.handlePushAction(getContext(), intent);
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        return intent;
     }
 
     // Held opens are sent by whichever SDK thread identifies the user first, not always the test thread.

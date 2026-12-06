@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 class IterablePushNotificationUtil {
-    private static PendingAction pendingAction = null;
+    private static volatile PendingAction pendingAction = null;
     private static final String TAG = "IterablePushNotificationUtil";
     private static final int MAX_HELD_PUSH_OPENS = 10;
     private static final long HELD_PUSH_OPEN_TTL_MS = 24 * 60 * 60 * 1000L;
@@ -97,6 +97,17 @@ class IterablePushNotificationUtil {
         IterableLogger.d(TAG, "Holding push open until the SDK has an API key and a user: " + open.messageId);
     }
 
+    private static void requeueHeldPushOpens(List<HeldPushOpen> unsent) {
+        List<HeldPushOpen> heldDuringFlush = new ArrayList<>(heldPushOpens);
+        heldPushOpens.clear();
+        for (HeldPushOpen open : unsent) {
+            holdPushOpen(open);
+        }
+        for (HeldPushOpen open : heldDuringFlush) {
+            holdPushOpen(open);
+        }
+    }
+
     static void sendHeldPushOpens() {
         List<HeldPushOpen> held;
         int overLimit;
@@ -121,7 +132,7 @@ class IterablePushNotificationUtil {
             }
             synchronized (heldPushOpens) {
                 if (!canSendPushOpen()) {
-                    heldPushOpens.addAll(0, held.subList(i, held.size()));
+                    requeueHeldPushOpens(held.subList(i, held.size()));
                     break;
                 }
             }
