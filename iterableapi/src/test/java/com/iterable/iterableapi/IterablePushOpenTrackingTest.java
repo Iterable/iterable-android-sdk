@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.util.Log;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -14,6 +15,7 @@ import org.junit.Test;
 import org.robolectric.Robolectric;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.util.ArrayList;
@@ -30,10 +32,12 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
@@ -50,6 +54,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     private final Semaphore openArrived = new Semaphore(0);
     private final AtomicInteger handlerCalls = new AtomicInteger();
     private final AtomicInteger foregrounds = new AtomicInteger();
+    private volatile boolean jwtRequired;
     private final IterableActivityMonitor.AppStateCallback foregroundCounter = new IterableActivityMonitor.AppStateCallback() {
         @Override
         public void onSwitchToForeground() {
@@ -75,7 +80,8 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 try {
                     JSONObject body = new JSONObject(request.getBody().readUtf8());
                     boolean hasUser = body.has(IterableConstants.KEY_EMAIL) || body.has(IterableConstants.KEY_USER_ID);
-                    code = key == null || key.isEmpty() || "null".equals(key) ? 401 : hasUser ? 200 : 400;
+                    boolean noJwt = jwtRequired && request.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION) == null;
+                    code = key == null || key.isEmpty() || "null".equals(key) || noJwt ? 401 : hasUser ? 200 : 400;
                     entry = body.optString(IterableConstants.KEY_MESSAGE_ID) + ":" + code + ":" + body.optString(IterableConstants.KEY_USER_ID);
                 } catch (Exception e) {
                     code = 500;
@@ -115,6 +121,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                     if (lateInit) {
                         IterableApi.initialize(getContext(), "apiKey", appConfig(type));
                     }
+                    int sentBeforeLogin = opens.size();
                     IterableApi.getInstance().setEmail(EMAIL);
                     foreground(3);
                     IterableApi.initialize(getContext(), "apiKey", appConfig(type));
@@ -124,8 +131,9 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                             + " pending=" + IterablePushNotificationUtil.hasPendingAction();
                     int expectedHandlerCalls = type.equals("c_openAppHandler") || type.equals("d2_customScheme") ? 1 : 0;
                     String expected = "opens=[msg-" + type + ":200:] handlerCalls=" + expectedHandlerCalls + " pending=false";
-                    if (!expected.equals(actual) || foregrounds.get() != 3) {
-                        failures.add(cell + " expected " + expected + " got " + actual + " foregrounds=" + foregrounds.get());
+                    if (!expected.equals(actual) || foregrounds.get() != 3 || sentBeforeLogin != (storedUser ? 1 : 0)) {
+                        failures.add(cell + " expected " + expected + " got " + actual + " foregrounds=" + foregrounds.get()
+                                + " sentBeforeLogin=" + sentBeforeLogin);
                     }
                     if (type.equals("d1_https") && (startedAtTap == null || !Intent.ACTION_VIEW.equals(startedAtTap.getAction()))) {
                         failures.add(cell + " deep link did not open at the tap: " + startedAtTap);
@@ -142,6 +150,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 {"msg-1", "msg-2", "[msg-1:200:, msg-2:200:]", "2"},
                 {"msg-1", "msg-1", "[msg-1:200:]", "1"},
                 {"", "", "[:200:, :200:]", "2"},
+                {null, "msg-2", "[msg-2:200:]", "1"},
         };
         for (boolean storedUser : new boolean[]{true, false}) {
             for (String[] c : cases) {
@@ -166,13 +175,14 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         for (int i = 1; i <= 11; i++) {
             tap("a_noAction", "msg-" + i);
             if (i > 1) {
-                expected.add("msg-" + i + ":200:");
+                expected.add("msg-" + i + ":200:user-1");
             }
         }
         IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
-        IterableApi.getInstance().setEmail(EMAIL);
+        IterableApi.getInstance().setUserId("user-1");
         awaitOpens(expected.size());
         assertEquals(expected.toString(), opens.toString());
+        assertFlushLogged("10 sent, 1 dropped over the limit of 10, 0 dropped after 24 hours");
     }
 
     @Test
@@ -188,6 +198,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         foreground(1);
         awaitOpens(1);
         assertEquals("[msg-new:200:]", opens.toString());
+        assertFlushLogged("1 sent, 0 dropped over the limit of 10, 1 dropped after 24 hours");
     }
 
     @Test
@@ -204,6 +215,76 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         IterableApi.getInstance().setEmail(EMAIL);
         awaitOpens(1);
         assertEquals("[msg-2:200:]", opens.toString());
+    }
+
+    @Test
+    public void testLogoutDuringFlushHoldsTheRemainingOpens() throws Exception {
+        previousSession(false);
+        freshProcess();
+        tap("a_noAction", "msg-1");
+        tap("a_noAction", "msg-2");
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        IterableApiClient apiClient = spy(IterableApi.sharedInstance.apiClient);
+        IterableApi.sharedInstance.apiClient = apiClient;
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            IterableApi.getInstance().setEmail(null);
+            return null;
+        }).doCallRealMethod().when(apiClient).trackPushOpen(anyInt(), anyInt(), anyString(), anyBoolean(), any());
+        IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(1);
+        assertEquals("[msg-1:200:]", opens.toString());
+        IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(2);
+        assertEquals("[msg-1:200:, msg-2:200:]", opens.toString());
+    }
+
+    @Test
+    public void testJwtAppHoldsOpensUntilTheTokenArrives() throws Exception {
+        for (String trigger : new String[]{"foreground", "tap", "initialize"}) {
+            previousSession(false);
+            freshProcess();
+            jwtRequired = true;
+            CountDownLatch tokenReady = new CountDownLatch(1);
+            IterableConfig config = new IterableConfig.Builder()
+                    .setAutoPushRegistration(false)
+                    .setAuthHandler(new IterableAuthHandler() {
+                        @Override
+                        public String onAuthTokenRequested() {
+                            try {
+                                tokenReady.await(5, TimeUnit.SECONDS);
+                            } catch (InterruptedException ignored) { }
+                            return "jwt";
+                        }
+
+                        @Override
+                        public void onTokenRegistrationSuccessful(String authToken) { }
+
+                        @Override
+                        public void onAuthFailure(AuthFailure authFailure) { }
+                    })
+                    .build();
+            try {
+                if (!trigger.equals("tap")) {
+                    tap("a_noAction", "msg-jwt");
+                }
+                IterableApi.initialize(getContext(), "apiKey", config);
+                IterableApi.getInstance().setEmail(EMAIL);
+                if (trigger.equals("tap")) {
+                    tap("a_noAction", "msg-jwt");
+                }
+                if (trigger.equals("initialize")) {
+                    IterableApi.initialize(getContext(), "apiKey", config);
+                } else {
+                    foreground(1);
+                }
+                assertEquals(trigger + " before the token", "[]", opens.toString());
+            } finally {
+                tokenReady.countDown();
+            }
+            awaitOpens(1);
+            assertEquals(trigger + " after the token", "[msg-jwt:200:]", opens.toString());
+        }
     }
 
     @Test
@@ -261,6 +342,8 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         shadowOf(RuntimeEnvironment.getApplication()).clearNextStartedActivities();
         opens.clear();
         openArrived.drainPermits();
+        jwtRequired = false;
+        ShadowLog.clear();
         handlerCalls.set(0);
         foregrounds.set(0);
     }
@@ -277,8 +360,16 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
     }
 
+    private void assertFlushLogged(String counts) {
+        boolean logged = false;
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("IterablePushNotificationUtil")) {
+            logged |= item.msg.contains("Flushed held push opens: " + counts);
+        }
+        assertTrue("no flush log with " + counts + " in " + ShadowLog.getLogsForTag("IterablePushNotificationUtil"), logged);
+    }
+
     private IterableConfig appConfig(String type) {
-        IterableConfig.Builder builder = new IterableConfig.Builder().setAutoPushRegistration(false);
+        IterableConfig.Builder builder = new IterableConfig.Builder().setAutoPushRegistration(false).setLogLevel(Log.DEBUG);
         if (type.equals("c_openAppHandler")) {
             builder.setCustomActionHandler((action, context) -> handlerCalls.incrementAndGet() > 0);
         } else if (type.equals("d2_customScheme")) {
@@ -293,7 +384,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 .put("campaignId", 111)
                 .put("templateId", 222)
                 .put("isGhostPush", false);
-        if (!messageId.isEmpty()) {
+        if (messageId != null && !messageId.isEmpty()) {
             itbl.put("messageId", messageId);
         }
         if (type.startsWith("b") || type.startsWith("c")) {
@@ -305,7 +396,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
         Intent intent = new Intent(IterableConstants.ACTION_PUSH_ACTION);
         intent.putExtra(IterableConstants.ITERABLE_DATA_ACTION_IDENTIFIER, IterableConstants.ITERABLE_ACTION_DEFAULT);
-        intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, itbl.toString());
+        intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, messageId == null ? "not-json" : itbl.toString());
         IterablePushNotificationUtil.handlePushAction(getContext(), intent);
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
     }
