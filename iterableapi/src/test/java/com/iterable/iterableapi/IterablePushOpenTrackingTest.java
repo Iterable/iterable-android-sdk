@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -46,6 +47,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     private MockWebServer server;
     private final List<String> opens = Collections.synchronizedList(new ArrayList<>());
+    private final Semaphore openArrived = new Semaphore(0);
     private final AtomicInteger handlerCalls = new AtomicInteger();
     private final AtomicInteger foregrounds = new AtomicInteger();
     private final IterableActivityMonitor.AppStateCallback foregroundCounter = new IterableActivityMonitor.AppStateCallback() {
@@ -80,6 +82,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                     entry = "bad:500:";
                 }
                 opens.add(entry);
+                openArrived.release();
                 return new MockResponse().setResponseCode(code).setBody("{}");
             }
         });
@@ -115,7 +118,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                     IterableApi.getInstance().setEmail(EMAIL);
                     foreground(3);
                     IterableApi.initialize(getContext(), "apiKey", appConfig(type));
-                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+                    awaitOpens(1);
 
                     String actual = "opens=" + opens + " handlerCalls=" + handlerCalls.get()
                             + " pending=" + IterablePushNotificationUtil.hasPendingAction();
@@ -136,9 +139,9 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     @Test
     public void testTwoTapsBeforeInitSendOneOpenPerTap() throws Exception {
         String[][] cases = {
-                {"msg-1", "msg-2", "[msg-1:200:, msg-2:200:]"},
-                {"msg-1", "msg-1", "[msg-1:200:]"},
-                {"", "", "[:200:, :200:]"},
+                {"msg-1", "msg-2", "[msg-1:200:, msg-2:200:]", "2"},
+                {"msg-1", "msg-1", "[msg-1:200:]", "1"},
+                {"", "", "[:200:, :200:]", "2"},
         };
         for (boolean storedUser : new boolean[]{true, false}) {
             for (String[] c : cases) {
@@ -149,6 +152,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
                 IterableApi.getInstance().setEmail(EMAIL);
                 foreground(1);
+                awaitOpens(Integer.parseInt(c[3]));
                 assertEquals("storedUser=" + storedUser + " taps=" + c[0] + "," + c[1], c[2], opens.toString());
             }
         }
@@ -167,6 +171,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
         IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
         IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(expected.size());
         assertEquals(expected.toString(), opens.toString());
     }
 
@@ -181,6 +186,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         tap("a_noAction", "msg-new");
         IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
         foreground(1);
+        awaitOpens(1);
         assertEquals("[msg-new:200:]", opens.toString());
     }
 
@@ -196,6 +202,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         doThrow(new IllegalStateException("boom")).doCallRealMethod()
                 .when(apiClient).trackPushOpen(anyInt(), anyInt(), anyString(), anyBoolean(), any());
         IterableApi.getInstance().setEmail(EMAIL);
+        awaitOpens(1);
         assertEquals("[msg-2:200:]", opens.toString());
     }
 
@@ -210,6 +217,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 .build());
         IterableApi.getInstance().setUnknownUser("anon-123");
         foreground(2);
+        awaitOpens(1);
         assertEquals("[msg-uua:200:anon-123]", opens.toString());
     }
 
@@ -231,6 +239,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
         assertEquals(0, latch.getCount());
         foreground(2);
+        awaitOpens(1);
         assertEquals("[msg-bg:200:]", opens.toString());
     }
 
@@ -251,6 +260,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         IterableApi.overrideURLEndpointPath(server.url("").toString());
         shadowOf(RuntimeEnvironment.getApplication()).clearNextStartedActivities();
         opens.clear();
+        openArrived.drainPermits();
         handlerCalls.set(0);
         foregrounds.set(0);
     }
@@ -297,6 +307,19 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         intent.putExtra(IterableConstants.ITERABLE_DATA_ACTION_IDENTIFIER, IterableConstants.ITERABLE_ACTION_DEFAULT);
         intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, itbl.toString());
         IterablePushNotificationUtil.handlePushAction(getContext(), intent);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+    }
+
+    // Held opens are sent by whichever SDK thread identifies the user first, not always the test thread.
+    private void awaitOpens(int count) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(5);
+        int arrived = 0;
+        while (arrived < count && System.currentTimeMillis() < deadline) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+            if (openArrived.tryAcquire(50, TimeUnit.MILLISECONDS)) {
+                arrived++;
+            }
+        }
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
     }
 

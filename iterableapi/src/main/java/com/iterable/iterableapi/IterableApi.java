@@ -457,7 +457,6 @@ public class IterableApi {
             }
             return;
         }
-
         IterablePushNotificationUtil.sendHeldPushOpens();
         if (config.autoPushRegistration) {
             registerForPush();
@@ -868,7 +867,6 @@ public class IterableApi {
             }
         }
 
-        IterablePushNotificationUtil.sendHeldPushOpens();
         // Notify initialization completion
         IterableBackgroundInitializer.notifyInitializationComplete();
     }

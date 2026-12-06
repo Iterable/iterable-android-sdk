@@ -33,6 +33,7 @@ class IterablePushNotificationUtil {
     }
 
     static boolean processPendingAction(Context context) {
+        sendHeldPushOpens();
         PendingAction action = pendingAction;
         if (action == null) {
             return false;
