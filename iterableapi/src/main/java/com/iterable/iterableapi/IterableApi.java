@@ -458,6 +458,7 @@ public class IterableApi {
             return;
         }
 
+        IterablePushNotificationUtil.sendHeldPushOpens();
         if (config.autoPushRegistration) {
             registerForPush();
         } else if (_setUserSuccessCallbackHandler != null) {
@@ -513,7 +514,7 @@ public class IterableApi {
         }
     }
 
-    private boolean isInitialized() {
+    boolean isInitialized() {
         return _apiKey != null && (_email != null || _userId != null);
     }
 
@@ -867,6 +868,7 @@ public class IterableApi {
             }
         }
 
+        IterablePushNotificationUtil.sendHeldPushOpens();
         // Notify initialization completion
         IterableBackgroundInitializer.notifyInitializationComplete();
     }

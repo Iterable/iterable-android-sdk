@@ -1,0 +1,311 @@
+package com.iterable.iterableapi;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowLooper;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.mockwebserver.Dispatcher;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+
+import static org.junit.Assert.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
+import static org.robolectric.Shadows.shadowOf;
+
+public class IterablePushOpenTrackingTest extends BaseTest {
+
+    private static final String EMAIL = "user@example.com";
+    private static final String HTTPS_URL = "https://www.example.com/deal/1";
+    private static final String[] PUSH_TYPES = {"a_noAction", "b_openApp", "c_openAppHandler", "d1_https", "d2_customScheme"};
+
+    private MockWebServer server;
+    private final List<String> opens = Collections.synchronizedList(new ArrayList<>());
+    private final AtomicInteger handlerCalls = new AtomicInteger();
+    private final AtomicInteger foregrounds = new AtomicInteger();
+    private final IterableActivityMonitor.AppStateCallback foregroundCounter = new IterableActivityMonitor.AppStateCallback() {
+        @Override
+        public void onSwitchToForeground() {
+            foregrounds.incrementAndGet();
+        }
+
+        @Override
+        public void onSwitchToBackground() { }
+    };
+
+    @Before
+    public void setUp() throws Exception {
+        server = new MockWebServer();
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                if (request.getPath() == null || !request.getPath().startsWith("/" + IterableConstants.ENDPOINT_TRACK_PUSH_OPEN)) {
+                    return new MockResponse().setResponseCode(200).setBody("{}");
+                }
+                String key = request.getHeader(IterableConstants.HEADER_API_KEY);
+                int code;
+                String entry;
+                try {
+                    JSONObject body = new JSONObject(request.getBody().readUtf8());
+                    boolean hasUser = body.has(IterableConstants.KEY_EMAIL) || body.has(IterableConstants.KEY_USER_ID);
+                    code = key == null || key.isEmpty() || "null".equals(key) ? 401 : hasUser ? 200 : 400;
+                    entry = body.optString(IterableConstants.KEY_MESSAGE_ID) + ":" + code + ":" + body.optString(IterableConstants.KEY_USER_ID);
+                } catch (Exception e) {
+                    code = 500;
+                    entry = "bad:500:";
+                }
+                opens.add(entry);
+                return new MockResponse().setResponseCode(code).setBody("{}");
+            }
+        });
+        server.start();
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        IterableBackgroundInitializer.resetBackgroundInitializationState();
+        server.shutdown();
+    }
+
+    @Test
+    public void testOneOpenPerTapForEveryPushTypeAndInitOrder() throws Exception {
+        List<String> failures = new ArrayList<>();
+        for (boolean lateInit : new boolean[]{true, false}) {
+            for (boolean storedUser : new boolean[]{true, false}) {
+                for (String type : PUSH_TYPES) {
+                    String cell = (lateInit ? "late" : "early") + "/" + (storedUser ? "storedUser" : "noUser") + "/" + type;
+                    previousSession(storedUser);
+                    freshProcess();
+                    if (type.equals("d1_https")) {
+                        registerDeepLinkActivity();
+                    }
+                    if (!lateInit) {
+                        IterableApi.initialize(getContext(), "apiKey", appConfig(type));
+                    }
+                    tap(type, "msg-" + type);
+                    Intent startedAtTap = shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity();
+                    if (lateInit) {
+                        IterableApi.initialize(getContext(), "apiKey", appConfig(type));
+                    }
+                    IterableApi.getInstance().setEmail(EMAIL);
+                    foreground(3);
+                    IterableApi.initialize(getContext(), "apiKey", appConfig(type));
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+                    String actual = "opens=" + opens + " handlerCalls=" + handlerCalls.get()
+                            + " pending=" + IterablePushNotificationUtil.hasPendingAction();
+                    int expectedHandlerCalls = type.equals("c_openAppHandler") || type.equals("d2_customScheme") ? 1 : 0;
+                    String expected = "opens=[msg-" + type + ":200:] handlerCalls=" + expectedHandlerCalls + " pending=false";
+                    if (!expected.equals(actual) || foregrounds.get() != 3) {
+                        failures.add(cell + " expected " + expected + " got " + actual + " foregrounds=" + foregrounds.get());
+                    }
+                    if (type.equals("d1_https") && (startedAtTap == null || !Intent.ACTION_VIEW.equals(startedAtTap.getAction()))) {
+                        failures.add(cell + " deep link did not open at the tap: " + startedAtTap);
+                    }
+                }
+            }
+        }
+        assertEquals(String.join("\n", failures), 0, failures.size());
+    }
+
+    @Test
+    public void testTwoTapsBeforeInitSendOneOpenPerTap() throws Exception {
+        String[][] cases = {
+                {"msg-1", "msg-2", "[msg-1:200:, msg-2:200:]"},
+                {"msg-1", "msg-1", "[msg-1:200:]"},
+                {"", "", "[:200:, :200:]"},
+        };
+        for (boolean storedUser : new boolean[]{true, false}) {
+            for (String[] c : cases) {
+                previousSession(storedUser);
+                freshProcess();
+                tap("a_noAction", c[0]);
+                tap("a_noAction", c[1]);
+                IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+                IterableApi.getInstance().setEmail(EMAIL);
+                foreground(1);
+                assertEquals("storedUser=" + storedUser + " taps=" + c[0] + "," + c[1], c[2], opens.toString());
+            }
+        }
+    }
+
+    @Test
+    public void testHeldOpensAreCappedEvictingTheOldest() throws Exception {
+        previousSession(false);
+        freshProcess();
+        List<String> expected = new ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            tap("a_noAction", "msg-" + i);
+            if (i > 1) {
+                expected.add("msg-" + i + ":200:");
+            }
+        }
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        IterableApi.getInstance().setEmail(EMAIL);
+        assertEquals(expected.toString(), opens.toString());
+    }
+
+    @Test
+    public void testHeldOpenExpiresAfter24Hours() throws Exception {
+        previousSession(true);
+        freshProcess();
+        long tapTime = System.currentTimeMillis();
+        doReturn(tapTime).when(getIterableUtilSpy()).currentTimeMillis();
+        tap("a_noAction", "msg-old");
+        doReturn(tapTime + TimeUnit.HOURS.toMillis(24) + 1).when(getIterableUtilSpy()).currentTimeMillis();
+        tap("a_noAction", "msg-new");
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        foreground(1);
+        assertEquals("[msg-new:200:]", opens.toString());
+    }
+
+    @Test
+    public void testHeldOpenThatThrowsDoesNotDropTheOthers() throws Exception {
+        previousSession(false);
+        freshProcess();
+        tap("a_noAction", "msg-1");
+        tap("a_noAction", "msg-2");
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        IterableApiClient apiClient = spy(IterableApi.sharedInstance.apiClient);
+        IterableApi.sharedInstance.apiClient = apiClient;
+        doThrow(new IllegalStateException("boom")).doCallRealMethod()
+                .when(apiClient).trackPushOpen(anyInt(), anyInt(), anyString(), anyBoolean(), any());
+        IterableApi.getInstance().setEmail(EMAIL);
+        assertEquals("[msg-2:200:]", opens.toString());
+    }
+
+    @Test
+    public void testUnknownUserOpenIsSentOnceUnderTheUnknownUserId() throws Exception {
+        previousSession(false);
+        freshProcess();
+        tap("a_noAction", "msg-uua");
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setAutoPushRegistration(false)
+                .setEnableUnknownUserActivation(true)
+                .build());
+        IterableApi.getInstance().setUnknownUser("anon-123");
+        foreground(2);
+        assertEquals("[msg-uua:200:anon-123]", opens.toString());
+    }
+
+    @Test
+    public void testLateBackgroundInitOpensDeepLinkAtTapAndSendsOneOpen() throws Exception {
+        previousSession(true);
+        freshProcess();
+        registerDeepLinkActivity();
+        tap("d1_https", "msg-bg");
+        Intent startedAtTap = shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity();
+        assertEquals(Intent.ACTION_VIEW, startedAtTap.getAction());
+        assertEquals("[]", opens.toString());
+
+        CountDownLatch latch = new CountDownLatch(1);
+        IterableApi.initializeInBackground(getContext(), "apiKey", appConfig("d1_https"), latch::countDown);
+        for (int i = 0; i < 100 && latch.getCount() > 0; i++) {
+            Thread.sleep(50);
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        }
+        assertEquals(0, latch.getCount());
+        foreground(2);
+        assertEquals("[msg-bg:200:]", opens.toString());
+    }
+
+    private void previousSession(boolean storedUser) {
+        freshProcess();
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder().setAutoPushRegistration(false).build());
+        IterableApi.getInstance().setEmail(storedUser ? EMAIL : null);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+    }
+
+    private void freshProcess() {
+        IterableActivityMonitor.getInstance().unregisterLifecycleCallbacks(getContext());
+        IterableActivityMonitor.instance = new IterableActivityMonitor();
+        IterableActivityMonitor.instance.addCallback(foregroundCounter);
+        IterablePushNotificationUtil.clearPendingAction();
+        IterableBackgroundInitializer.resetBackgroundInitializationState();
+        IterableApi.sharedInstance = IterableTestUtils.newApiWithInlineRequests();
+        IterableApi.overrideURLEndpointPath(server.url("").toString());
+        shadowOf(RuntimeEnvironment.getApplication()).clearNextStartedActivities();
+        opens.clear();
+        handlerCalls.set(0);
+        foregrounds.set(0);
+    }
+
+    private void registerDeepLinkActivity() {
+        Context context = getContext();
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(HTTPS_URL));
+        if (context.getPackageManager().queryIntentActivities(view, 0).isEmpty()) {
+            ResolveInfo info = new ResolveInfo();
+            info.activityInfo = new ActivityInfo();
+            info.activityInfo.packageName = context.getPackageName();
+            info.activityInfo.name = "DeepLinkActivity";
+            shadowOf(context.getPackageManager()).addResolveInfoForIntent(view, info);
+        }
+    }
+
+    private IterableConfig appConfig(String type) {
+        IterableConfig.Builder builder = new IterableConfig.Builder().setAutoPushRegistration(false);
+        if (type.equals("c_openAppHandler")) {
+            builder.setCustomActionHandler((action, context) -> handlerCalls.incrementAndGet() > 0);
+        } else if (type.equals("d2_customScheme")) {
+            builder.setAllowedProtocols(new String[]{"tcapp"});
+            builder.setUrlHandler((uri, context) -> handlerCalls.incrementAndGet() > 0);
+        }
+        return builder.build();
+    }
+
+    private void tap(String type, String messageId) throws Exception {
+        JSONObject itbl = new JSONObject()
+                .put("campaignId", 111)
+                .put("templateId", 222)
+                .put("isGhostPush", false);
+        if (!messageId.isEmpty()) {
+            itbl.put("messageId", messageId);
+        }
+        if (type.startsWith("b") || type.startsWith("c")) {
+            itbl.put("defaultAction", new JSONObject().put("type", "openApp"));
+        } else if (type.equals("d1_https")) {
+            itbl.put("defaultAction", new JSONObject().put("type", "openUrl").put("data", HTTPS_URL));
+        } else if (type.equals("d2_customScheme")) {
+            itbl.put("defaultAction", new JSONObject().put("type", "openUrl").put("data", "tcapp://deal/1"));
+        }
+        Intent intent = new Intent(IterableConstants.ACTION_PUSH_ACTION);
+        intent.putExtra(IterableConstants.ITERABLE_DATA_ACTION_IDENTIFIER, IterableConstants.ITERABLE_ACTION_DEFAULT);
+        intent.putExtra(IterableConstants.ITERABLE_DATA_KEY, itbl.toString());
+        IterablePushNotificationUtil.handlePushAction(getContext(), intent);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+    }
+
+    private void foreground(int times) {
+        for (int i = 0; i < times; i++) {
+            ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create().start().resume();
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+            activity.pause().stop().destroy();
+            Robolectric.flushForegroundThreadScheduler();
+        }
+    }
+}

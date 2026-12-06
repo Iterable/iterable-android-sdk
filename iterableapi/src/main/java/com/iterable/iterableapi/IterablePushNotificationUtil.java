@@ -10,12 +10,22 @@ import androidx.core.app.RemoteInput;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
 class IterablePushNotificationUtil {
     private static PendingAction pendingAction = null;
     private static final String TAG = "IterablePushNotificationUtil";
+    private static final int MAX_HELD_PUSH_OPENS = 10;
+    private static final long HELD_PUSH_OPEN_TTL_MS = 24 * 60 * 60 * 1000L;
+    private static final List<HeldPushOpen> heldPushOpens = new ArrayList<>();
 
     static void clearPendingAction() {
         pendingAction = null;
+        synchronized (heldPushOpens) {
+            heldPushOpens.clear();
+        }
     }
 
     static boolean hasPendingAction() {
@@ -23,11 +33,14 @@ class IterablePushNotificationUtil {
     }
 
     static boolean processPendingAction(Context context) {
-        if (pendingAction == null) {
+        PendingAction action = pendingAction;
+        if (action == null) {
             return false;
         }
-        IterableActionRunner.ActionDispatchResult result = dispatchPendingAction(context, pendingAction);
-        if (result != IterableActionRunner.ActionDispatchResult.NOT_HANDLED) {
+        IterableActionRunner.ActionDispatchResult result = dispatchPendingAction(context, action);
+        // Handlers are only configured by initialize(), so before it a NOT_HANDLED action is kept for the init replay.
+        boolean consumed = result != IterableActionRunner.ActionDispatchResult.NOT_HANDLED || IterableApi.sharedInstance._apiKey != null;
+        if (consumed && pendingAction == action) {
             pendingAction = null;
         }
         return result == IterableActionRunner.ActionDispatchResult.HANDLED;
@@ -37,10 +50,63 @@ class IterablePushNotificationUtil {
         // Automatic tracking
         IterableApi.sharedInstance.setPayloadData(action.intent);
         IterableApi.sharedInstance.setNotificationData(action.notificationData);
-        IterableApi.sharedInstance.trackPushOpen(action.notificationData.getCampaignId(), action.notificationData.getTemplateId(),
-                action.notificationData.getMessageId(), action.dataFields);
+        if (!action.openTracked) {
+            action.openTracked = true;
+            trackPushOpenWhenIdentified(new HeldPushOpen(action.notificationData, action.dataFields));
+        }
 
         return IterableActionRunner.dispatchAction(context, action.iterableAction, IterableActionSource.PUSH);
+    }
+
+    // Without an API key or a user the open gets a 401/400 that is never retried, so it is held in memory until both exist.
+    private static void trackPushOpenWhenIdentified(HeldPushOpen open) {
+        synchronized (heldPushOpens) {
+            if (!IterableApi.sharedInstance.isInitialized()) {
+                holdPushOpen(open);
+                return;
+            }
+        }
+        open.send();
+    }
+
+    private static void holdPushOpen(HeldPushOpen open) {
+        if (!open.messageId.isEmpty()) {
+            Iterator<HeldPushOpen> iterator = heldPushOpens.iterator();
+            while (iterator.hasNext()) {
+                if (iterator.next().messageId.equals(open.messageId)) {
+                    iterator.remove();
+                }
+            }
+        }
+        if (heldPushOpens.size() >= MAX_HELD_PUSH_OPENS) {
+            IterableLogger.w(TAG, "Dropping held push open, too many held: " + heldPushOpens.remove(0).messageId);
+        }
+        heldPushOpens.add(open);
+        IterableLogger.d(TAG, "Holding push open until the SDK has an API key and a user: " + open.messageId);
+    }
+
+    static void sendHeldPushOpens() {
+        List<HeldPushOpen> held;
+        synchronized (heldPushOpens) {
+            if (heldPushOpens.isEmpty() || !IterableApi.sharedInstance.isInitialized()) {
+                return;
+            }
+            held = new ArrayList<>(heldPushOpens);
+            heldPushOpens.clear();
+        }
+        long now = IterableUtil.currentTimeMillis();
+        for (HeldPushOpen open : held) {
+            if (now - open.heldAtMillis > HELD_PUSH_OPEN_TTL_MS) {
+                IterableLogger.w(TAG, "Dropping held push open older than 24 hours: " + open.messageId);
+                continue;
+            }
+            try {
+                IterableLogger.d(TAG, "Sending held push open: " + open.messageId);
+                open.send();
+            } catch (Exception e) {
+                IterableLogger.e(TAG, "Failed to send held push open: " + open.messageId, e);
+            }
+        }
     }
 
     static void handlePushAction(Context context, Intent intent) {
@@ -129,6 +195,7 @@ class IterablePushNotificationUtil {
         IterableAction iterableAction;
         boolean openApp;
         JSONObject dataFields;
+        boolean openTracked;
 
         PendingAction(Intent intent, IterableNotificationData notificationData, IterableAction iterableAction, boolean openApp, JSONObject dataFields) {
             this.intent = intent;
@@ -136,6 +203,25 @@ class IterablePushNotificationUtil {
             this.iterableAction = iterableAction;
             this.openApp = openApp;
             this.dataFields = dataFields;
+        }
+    }
+
+    private static class HeldPushOpen {
+        final int campaignId;
+        final int templateId;
+        final String messageId;
+        final JSONObject dataFields;
+        final long heldAtMillis = IterableUtil.currentTimeMillis();
+
+        HeldPushOpen(IterableNotificationData notificationData, JSONObject dataFields) {
+            this.campaignId = notificationData.getCampaignId();
+            this.templateId = notificationData.getTemplateId();
+            this.messageId = notificationData.getMessageId();
+            this.dataFields = dataFields;
+        }
+
+        void send() {
+            IterableApi.sharedInstance.trackPushOpen(campaignId, templateId, messageId, dataFields);
         }
     }
 
