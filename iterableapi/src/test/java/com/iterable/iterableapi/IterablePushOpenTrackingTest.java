@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -60,6 +61,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     private final AtomicInteger handlerCalls = new AtomicInteger();
     private final AtomicInteger foregrounds = new AtomicInteger();
     private volatile boolean jwtRequired;
+    private final Semaphore tokenRequests = new Semaphore(0);
     private final IterableActivityMonitor.AppStateCallback foregroundCounter = new IterableActivityMonitor.AppStateCallback() {
         @Override
         public void onSwitchToForeground() {
@@ -338,6 +340,8 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 }
                 IterableApi.initialize(getContext(), "apiKey", config);
                 IterableApi.getInstance().setEmail(EMAIL);
+                // A foreground cycle ends in the background, where an auth job that hasn't started yet skips the token request.
+                assertTrue(trigger + " token requested", tokenRequests.tryAcquire(5, TimeUnit.SECONDS));
                 if (trigger.equals("tap")) {
                     tap("a_noAction", "msg-jwt");
                 }
@@ -471,6 +475,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         shadowOf(RuntimeEnvironment.getApplication()).clearNextStartedActivities();
         opens.clear();
         jwtRequired = false;
+        tokenRequests.drainPermits();
         ShadowLog.clear();
         handlerCalls.set(0);
         foregrounds.set(0);
@@ -536,6 +541,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 .setAuthHandler(new IterableAuthHandler() {
                     @Override
                     public String onAuthTokenRequested() {
+                        tokenRequests.release();
                         try {
                             tokenReady.await(5, TimeUnit.SECONDS);
                         } catch (InterruptedException ignored) { }
