@@ -2,10 +2,13 @@ package com.iterable.iterableapi;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.os.Looper;
 
 import org.json.JSONObject;
@@ -15,6 +18,7 @@ import org.junit.Test;
 import org.robolectric.Robolectric;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -124,6 +128,24 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
 
         assertEquals(1, storage().getNumberOfTasks());
         assertEquals(0, trackRequests());
+    }
+
+    @Test
+    public void failedDatabaseOpenWithContextIsCached() throws Exception {
+        File notADirectory = File.createTempFile("iterable", null);
+        notADirectory.deleteOnExit();
+        Context unopenable = new ContextWrapper(getContext()) {
+            @Override
+            public File getDatabasePath(String name) {
+                return new File(notADirectory, name);
+            }
+        };
+
+        IterableTaskStorage storage = IterableTaskStorage.sharedInstance(unopenable);
+
+        assertNull(ReflectionHelpers.getField(storage, "database"));
+        assertSame(storage, IterableTaskStorage.sharedInstance(unopenable));
+        resetProcess();
     }
 
     private void initAfter(PreInitCall preInit, boolean offlineMode) {

@@ -89,8 +89,8 @@ class IterableTaskStorage {
             return sharedInstance;
         }
         IterableTaskStorage storage = new IterableTaskStorage(context);
-        // Not cached without a database, so a later call with a context can open it.
-        if (storage.database != null) {
+        // Not cached without a context, so a later call with one can open the database.
+        if (context != null) {
             sharedInstance = storage;
         }
         return storage;
