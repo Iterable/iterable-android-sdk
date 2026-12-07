@@ -63,11 +63,11 @@ class IterablePushNotificationUtil {
         return IterableActionRunner.dispatchAction(context, action.iterableAction, IterableActionSource.PUSH);
     }
 
-    // Without an API key, a user, or the JWT of an authHandler app, the open gets a 401/400 that is never retried.
+    // Without an API key, a user, or an unexpired JWT in an authHandler app, the open gets a 401/400 that is never retried.
     private static boolean canSendPushOpen() {
         IterableApi api = IterableApi.sharedInstance;
         boolean hasUser = api.isInitialized() || (api._apiKey != null && api._userIdUnknown != null);
-        return hasUser && (api.config.authHandler == null || api.getAuthToken() != null);
+        return hasUser && (api.config.authHandler == null || IterableAuthManager.isUnexpired(api.getAuthToken()));
     }
 
     // A JWT login reaches here before the merge clears _userIdUnknown, so the open would carry the unknown userId

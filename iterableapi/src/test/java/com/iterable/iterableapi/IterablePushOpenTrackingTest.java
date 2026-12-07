@@ -49,6 +49,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     private static final String EMAIL = "user@example.com";
     private static final String FUTURE_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE5MTYyMzkwMjJ9.dMD3MLuHTiO-Qy9PvOoMchNM4CzFIgI7jKVrRtlqlM0";
+    private static final String EXPIRED_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE1MTYyNDkwMjJ9.6Yc3QcBGwCdV1sdKmgOtw4D69P_HUoVqEW3YMuEgH8c";
     private static final String HTTPS_URL = "https://www.example.com/deal/1";
     private static final String[] PUSH_TYPES = {"a_noAction", "b_openApp", "c_openAppHandler", "d1_https", "d2_customScheme"};
 
@@ -82,7 +83,8 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 try {
                     JSONObject body = new JSONObject(request.getBody().readUtf8());
                     boolean hasUser = body.has(IterableConstants.KEY_EMAIL) || body.has(IterableConstants.KEY_USER_ID);
-                    boolean noJwt = jwtRequired && request.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION) == null;
+                    String jwt = request.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION);
+                    boolean noJwt = jwtRequired && (jwt == null || jwt.endsWith(EXPIRED_JWT));
                     code = key == null || key.isEmpty() || "null".equals(key) || noJwt ? 401 : hasUser ? 200 : 400;
                     entry = body.optString(IterableConstants.KEY_MESSAGE_ID) + ":" + code + ":" + body.optString(IterableConstants.KEY_USER_ID);
                 } catch (Exception e) {
@@ -340,6 +342,25 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             }
             awaitOpens(1);
             assertEquals(trigger + " after the token", "[msg-jwt:200:]", opens.toString());
+        }
+    }
+
+    @Test
+    public void testJwtAppHoldsOpensWhileTheRestoredTokenIsExpired() throws Exception {
+        previousSession(true);
+        IterableApi.getInstance().getKeychain().saveAuthToken(EXPIRED_JWT);
+        freshProcess();
+        jwtRequired = true;
+        CountDownLatch refreshedToken = new CountDownLatch(1);
+        try {
+            IterableApi.initialize(getContext(), "apiKey", jwtConfig(refreshedToken, false));
+            tap("a_noAction", "msg-expired");
+            assertEquals("[]", opens.toString());
+            IterableApi.getInstance().setAuthToken(FUTURE_JWT);
+            awaitOpens(1);
+            assertEquals("[msg-expired:200:]", opens.toString());
+        } finally {
+            refreshedToken.countDown();
         }
     }
 
