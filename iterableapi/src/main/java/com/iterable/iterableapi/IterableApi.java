@@ -457,7 +457,7 @@ public class IterableApi {
             }
             return;
         }
-        IterablePushNotificationUtil.sendHeldPushOpens();
+        IterablePushNotificationUtil.sendHeldPushOpensAtLogin();
         if (config.autoPushRegistration) {
             registerForPush();
         } else if (_setUserSuccessCallbackHandler != null) {

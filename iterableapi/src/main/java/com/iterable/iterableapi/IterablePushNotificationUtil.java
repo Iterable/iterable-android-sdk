@@ -67,14 +67,19 @@ class IterablePushNotificationUtil {
     private static boolean canSendPushOpen() {
         IterableApi api = IterableApi.sharedInstance;
         boolean hasUser = api.isInitialized() || (api._apiKey != null && api._userIdUnknown != null);
-        return hasUser && (api.config.authHandler == null || (api.getAuthToken() != null && !isMergePending(api)));
+        return hasUser && (api.config.authHandler == null || api.getAuthToken() != null);
     }
 
-    // Until the merge clears _userIdUnknown, the open would carry the unknown userId with the known user's JWT.
-    private static boolean isMergePending(IterableApi api) {
-        return api._userIdUnknown != null && api.getEmail() == null && api.getUserId() != null
-                && !api._userIdUnknown.equals(api.getUserId())
+    // A JWT login reaches here before the merge clears _userIdUnknown, so the open would carry the unknown userId
+    // with the known user's JWT; attemptMergeAndEventReplay flushes after the merge instead.
+    static void sendHeldPushOpensAtLogin() {
+        IterableApi api = IterableApi.sharedInstance;
+        boolean mergePending = api.config.authHandler != null && api._userIdUnknown != null && api.getEmail() == null
+                && api.getUserId() != null && !api._userIdUnknown.equals(api.getUserId())
                 && api.config.enableUnknownUserActivation && api.getVisitorUsageTracked();
+        if (!mergePending) {
+            sendHeldPushOpens();
+        }
     }
 
     private static void trackPushOpenWhenIdentified(HeldPushOpen open) {

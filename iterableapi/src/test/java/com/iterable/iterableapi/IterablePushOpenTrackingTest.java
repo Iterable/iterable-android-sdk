@@ -358,6 +358,13 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             IterableApi.getInstance().setUserId("known-1", FUTURE_JWT);
             awaitOpens(1);
             assertEquals("[msg-merge:200:known-1]", opens.toString());
+            freshProcess();
+            jwtRequired = true;
+            IterableApi.initialize(getContext(), "apiKey", jwtConfig(unknownUserToken, true));
+            tap("a_noAction", "msg-next-process");
+            awaitOpens(1);
+            assertEquals("next process, stored unknown userId " + IterableApi.getInstance()._userIdUnknown,
+                    "[msg-next-process:200:anon-1]", opens.toString());
         } finally {
             unknownUserToken.countDown();
         }
