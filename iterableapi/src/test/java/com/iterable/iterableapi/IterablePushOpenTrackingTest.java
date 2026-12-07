@@ -381,21 +381,27 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     // Known gap, like track(): the login flush runs before the merge clears _userIdUnknown.
     @Test
     public void testJwtUnknownToKnownHeldOpenIsSentUnderTheUnknownUserIdBeforeTheMergeKnownGap() throws Exception {
-        previousSession(false);
-        freshProcess();
-        jwtRequired = true;
-        CountDownLatch unknownUserToken = new CountDownLatch(1);
-        try {
-            IterableApi.initialize(getContext(), "apiKey", jwtConfig(unknownUserToken, true));
-            IterableApi.getInstance().setVisitorUsageTracked(true);
-            IterableApi.getInstance().setUnknownUser("anon-1");
-            tap("a_noAction", "msg-merge");
-            assertEquals("[]", opens.toString());
-            IterableApi.getInstance().setUserId("known-1", FUTURE_JWT);
-            awaitOpens(1);
-            assertEquals("[msg-merge:200:anon-1]", opens.toString());
-        } finally {
-            unknownUserToken.countDown();
+        for (boolean byEmail : new boolean[]{false, true}) {
+            previousSession(false);
+            freshProcess();
+            jwtRequired = true;
+            CountDownLatch unknownUserToken = new CountDownLatch(1);
+            try {
+                IterableApi.initialize(getContext(), "apiKey", jwtConfig(unknownUserToken, true));
+                IterableApi.getInstance().setVisitorUsageTracked(true);
+                IterableApi.getInstance().setUnknownUser("anon-1");
+                tap("a_noAction", "msg-merge");
+                assertEquals("[]", opens.toString());
+                if (byEmail) {
+                    IterableApi.getInstance().setEmail(EMAIL, FUTURE_JWT);
+                } else {
+                    IterableApi.getInstance().setUserId("known-1", FUTURE_JWT);
+                }
+                awaitOpens(1);
+                assertEquals("byEmail=" + byEmail, byEmail ? "[msg-merge:200:]" : "[msg-merge:200:anon-1]", opens.toString());
+            } finally {
+                unknownUserToken.countDown();
+            }
         }
     }
 
