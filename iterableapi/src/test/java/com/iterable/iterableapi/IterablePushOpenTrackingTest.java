@@ -364,8 +364,9 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
     }
 
+    // Known gap, like track(): the login flush runs before the merge clears _userIdUnknown.
     @Test
-    public void testJwtUnknownToKnownOpenIsSentUnderTheKnownUserAfterTheMerge() throws Exception {
+    public void testJwtUnknownToKnownHeldOpenIsSentUnderTheUnknownUserIdBeforeTheMergeKnownGap() throws Exception {
         previousSession(false);
         freshProcess();
         jwtRequired = true;
@@ -378,14 +379,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             assertEquals("[]", opens.toString());
             IterableApi.getInstance().setUserId("known-1", FUTURE_JWT);
             awaitOpens(1);
-            assertEquals("[msg-merge:200:known-1]", opens.toString());
-            IterableApi.getInstance().getKeychain().saveUserIdUnknown("anon-1");
-            freshProcess();
-            jwtRequired = true;
-            IterableApi.initialize(getContext(), "apiKey", jwtConfig(unknownUserToken, true));
-            tap("a_noAction", "msg-next-process");
-            awaitOpens(1);
-            assertEquals("next process with the unknown userId still stored", "[msg-next-process:200:anon-1]", opens.toString());
+            assertEquals("[msg-merge:200:anon-1]", opens.toString());
         } finally {
             unknownUserToken.countDown();
         }

@@ -457,7 +457,7 @@ public class IterableApi {
             }
             return;
         }
-        IterablePushNotificationUtil.sendHeldPushOpensAtLogin();
+        IterablePushNotificationUtil.sendHeldPushOpens();
         if (config.autoPushRegistration) {
             registerForPush();
         } else if (_setUserSuccessCallbackHandler != null) {
@@ -1145,6 +1145,7 @@ public class IterableApi {
 
     public void setUserId(@Nullable String userId, @Nullable String authToken, IterableIdentityResolution identityResolution) {
         queueOrExecute(() -> setUserId(userId, authToken, identityResolution, null, null, false), "setUserId(" + maskPII(userId) + ", " + maskPII(authToken) + ", identityResolution)");
+
     }
 
     public void setUserId(@Nullable String userId, @Nullable String authToken, @Nullable IterableHelper.SuccessHandler successHandler, @Nullable IterableHelper.FailureHandler failureHandler) {
@@ -1207,7 +1208,6 @@ public class IterableApi {
 
             if (!isUnknown) {
                 _userIdUnknown = null;
-                IterablePushNotificationUtil.sendHeldPushOpens();
             }
 
             unknownUserManager.clearVisitorEventsAndUserData();
