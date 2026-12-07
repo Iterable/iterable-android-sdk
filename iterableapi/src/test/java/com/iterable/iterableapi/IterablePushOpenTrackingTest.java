@@ -276,24 +276,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             freshProcess();
             jwtRequired = true;
             CountDownLatch tokenReady = new CountDownLatch(1);
-            IterableConfig config = new IterableConfig.Builder()
-                    .setAutoPushRegistration(false)
-                    .setAuthHandler(new IterableAuthHandler() {
-                        @Override
-                        public String onAuthTokenRequested() {
-                            try {
-                                tokenReady.await(5, TimeUnit.SECONDS);
-                            } catch (InterruptedException ignored) { }
-                            return FUTURE_JWT;
-                        }
-
-                        @Override
-                        public void onTokenRegistrationSuccessful(String authToken) { }
-
-                        @Override
-                        public void onAuthFailure(AuthFailure authFailure) { }
-                    })
-                    .build();
+            IterableConfig config = jwtConfig(tokenReady, false);
             try {
                 if (!trigger.equals("tap")) {
                     tap("a_noAction", "msg-jwt");
@@ -318,18 +301,45 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     }
 
     @Test
-    public void testUnknownUserOpenIsSentOnceUnderTheUnknownUserId() throws Exception {
+    public void testJwtUnknownToKnownOpenIsSentUnderTheKnownUserAfterTheMerge() throws Exception {
         previousSession(false);
         freshProcess();
-        tap("a_noAction", "msg-uua");
-        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
-                .setAutoPushRegistration(false)
-                .setEnableUnknownUserActivation(true)
-                .build());
-        IterableApi.getInstance().setUnknownUser("anon-123");
-        foreground(2);
-        awaitOpens(1);
-        assertEquals("[msg-uua:200:anon-123]", opens.toString());
+        jwtRequired = true;
+        CountDownLatch unknownUserToken = new CountDownLatch(1);
+        try {
+            IterableApi.initialize(getContext(), "apiKey", jwtConfig(unknownUserToken, true));
+            IterableApi.getInstance().setVisitorUsageTracked(true);
+            IterableApi.getInstance().setUnknownUser("anon-1");
+            tap("a_noAction", "msg-merge");
+            assertEquals("[]", opens.toString());
+            IterableApi.getInstance().setUserId("known-1", FUTURE_JWT);
+            awaitOpens(1);
+            assertEquals("[msg-merge:200:known-1]", opens.toString());
+        } finally {
+            unknownUserToken.countDown();
+        }
+    }
+
+    @Test
+    public void testUnknownUserOpenIsSentOnceUnderTheUnknownUserId() throws Exception {
+        for (boolean unknownIdOnly : new boolean[]{false, true}) {
+            previousSession(false);
+            if (unknownIdOnly) {
+                IterableApi.getInstance().getKeychain().saveUserIdUnknown("anon-123");
+            }
+            freshProcess();
+            tap("a_noAction", "msg-uua");
+            IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                    .setAutoPushRegistration(false)
+                    .setEnableUnknownUserActivation(true)
+                    .build());
+            if (!unknownIdOnly) {
+                IterableApi.getInstance().setUnknownUser("anon-123");
+            }
+            foreground(2);
+            awaitOpens(1);
+            assertEquals("unknownIdOnly=" + unknownIdOnly, "[msg-uua:200:anon-123]", opens.toString());
+        }
     }
 
     @Test
@@ -406,6 +416,28 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             builder.setUrlHandler((uri, context) -> handlerCalls.incrementAndGet() > 0);
         }
         return builder.build();
+    }
+
+    private IterableConfig jwtConfig(CountDownLatch tokenReady, boolean unknownUsers) {
+        return new IterableConfig.Builder()
+                .setAutoPushRegistration(false)
+                .setEnableUnknownUserActivation(unknownUsers)
+                .setAuthHandler(new IterableAuthHandler() {
+                    @Override
+                    public String onAuthTokenRequested() {
+                        try {
+                            tokenReady.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) { }
+                        return FUTURE_JWT;
+                    }
+
+                    @Override
+                    public void onTokenRegistrationSuccessful(String authToken) { }
+
+                    @Override
+                    public void onAuthFailure(AuthFailure authFailure) { }
+                })
+                .build();
     }
 
     private void tap(String type, String messageId) throws Exception {

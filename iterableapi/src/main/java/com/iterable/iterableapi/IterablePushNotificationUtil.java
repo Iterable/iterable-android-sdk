@@ -65,7 +65,15 @@ class IterablePushNotificationUtil {
     // Without an API key, a user, or the JWT of an authHandler app, the open gets a 401/400 that is never retried.
     private static boolean canSendPushOpen() {
         IterableApi api = IterableApi.sharedInstance;
-        return api.isInitialized() && (api.config.authHandler == null || api.getAuthToken() != null);
+        boolean hasUser = api.isInitialized() || (api._apiKey != null && api._userIdUnknown != null);
+        return hasUser && (api.config.authHandler == null || (api.getAuthToken() != null && !isMergePending(api)));
+    }
+
+    // Until the merge clears _userIdUnknown, the open would carry the unknown userId with the known user's JWT.
+    private static boolean isMergePending(IterableApi api) {
+        return api._userIdUnknown != null && api.getEmail() == null && api.getUserId() != null
+                && !api._userIdUnknown.equals(api.getUserId())
+                && api.config.enableUnknownUserActivation && api.getVisitorUsageTracked();
     }
 
     private static void trackPushOpenWhenIdentified(HeldPushOpen open) {
