@@ -34,6 +34,7 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -100,6 +101,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     @After
     public void tearDown() throws Exception {
+        cancelAuthRefresh();
         IterableBackgroundInitializer.resetBackgroundInitializationState();
         server.shutdown();
     }
@@ -437,6 +439,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     }
 
     private void freshProcess() {
+        cancelAuthRefresh();
         IterableActivityMonitor.getInstance().unregisterLifecycleCallbacks(getContext());
         IterableActivityMonitor.instance = new IterableActivityMonitor();
         IterableActivityMonitor.instance.addCallback(foregroundCounter);
@@ -450,6 +453,12 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         ShadowLog.clear();
         handlerCalls.set(0);
         foregrounds.set(0);
+    }
+
+    private void cancelAuthRefresh() {
+        IterableAuthManager authManager = IterableApi.sharedInstance.getAuthManager();
+        authManager.reset();
+        assertNull("auth refresh still scheduled: " + authManager.scheduledRefreshReason, authManager.scheduledRefreshTask);
     }
 
     private void registerDeepLinkActivity() {
