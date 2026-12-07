@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -101,9 +102,12 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     @After
     public void tearDown() throws Exception {
-        cancelAuthRefresh();
-        IterableBackgroundInitializer.resetBackgroundInitializationState();
-        server.shutdown();
+        try {
+            cancelAuthRefresh();
+        } finally {
+            IterableBackgroundInitializer.resetBackgroundInitializationState();
+            server.shutdown();
+        }
     }
 
     @Test
@@ -435,14 +439,14 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         assertEquals("[msg-bg:200:]", opens.toString());
     }
 
-    private void previousSession(boolean storedUser) {
+    private void previousSession(boolean storedUser) throws Exception {
         freshProcess();
         IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder().setAutoPushRegistration(false).build());
         IterableApi.getInstance().setEmail(storedUser ? EMAIL : null);
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
     }
 
-    private void freshProcess() {
+    private void freshProcess() throws Exception {
         cancelAuthRefresh();
         IterableActivityMonitor.getInstance().unregisterLifecycleCallbacks(getContext());
         IterableActivityMonitor.instance = new IterableActivityMonitor();
@@ -459,10 +463,26 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         foregrounds.set(0);
     }
 
-    private void cancelAuthRefresh() {
+    private void cancelAuthRefresh() throws Exception {
         IterableAuthManager authManager = IterableApi.sharedInstance.getAuthManager();
+        drainAuthJobs(authManager);
         authManager.reset();
+        drainAuthJobs(authManager);
         assertNull("auth refresh still scheduled: " + authManager.scheduledRefreshReason, authManager.scheduledRefreshTask);
+    }
+
+    private static void drainAuthJobs(IterableAuthManager authManager) throws Exception {
+        Field executorField = IterableAuthManager.class.getDeclaredField("executor");
+        executorField.setAccessible(true);
+        Field pendingAuth = IterableAuthManager.class.getDeclaredField("pendingAuth");
+        pendingAuth.setAccessible(true);
+        ExecutorService executor = (ExecutorService) executorField.get(authManager);
+        for (int i = 0; i < 10; i++) {
+            executor.submit(() -> { }).get(10, TimeUnit.SECONDS);
+            if (!pendingAuth.getBoolean(authManager)) {
+                return;
+            }
+        }
     }
 
     private void registerDeepLinkActivity() {
