@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -52,7 +51,6 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     private MockWebServer server;
     private final List<String> opens = Collections.synchronizedList(new ArrayList<>());
-    private final Semaphore openArrived = new Semaphore(0);
     private final AtomicInteger handlerCalls = new AtomicInteger();
     private final AtomicInteger foregrounds = new AtomicInteger();
     private volatile boolean jwtRequired;
@@ -89,7 +87,6 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                     entry = "bad:500:";
                 }
                 opens.add(entry);
-                openArrived.release();
                 return new MockResponse().setResponseCode(code).setBody("{}");
             }
         });
@@ -122,6 +119,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                     if (lateInit) {
                         IterableApi.initialize(getContext(), "apiKey", appConfig(type));
                     }
+                    awaitOpens(storedUser ? 1 : 0);
                     int sentBeforeLogin = opens.size();
                     IterableApi.getInstance().setEmail(EMAIL);
                     foreground(3);
@@ -373,7 +371,6 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         IterableApi.overrideURLEndpointPath(server.url("").toString());
         shadowOf(RuntimeEnvironment.getApplication()).clearNextStartedActivities();
         opens.clear();
-        openArrived.drainPermits();
         jwtRequired = false;
         ShadowLog.clear();
         handlerCalls.set(0);
@@ -440,14 +437,15 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     // Held opens are sent by whichever SDK thread identifies the user first, not always the test thread.
     private void awaitOpens(int count) throws InterruptedException {
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(5);
-        int arrived = 0;
-        while (arrived < count && System.currentTimeMillis() < deadline) {
+        while (opens.size() < count && System.currentTimeMillis() < deadline) {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
-            if (openArrived.tryAcquire(50, TimeUnit.MILLISECONDS)) {
-                arrived++;
-            }
+            Thread.sleep(50);
         }
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        for (int quiet = 0; quiet < 6; quiet++) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+            Thread.sleep(50);
+        }
+        assertTrue("more than " + count + " opens: " + opens, opens.size() <= count);
     }
 
     private void foreground(int times) {
