@@ -29,8 +29,8 @@ public class IterableApi {
 
     private static final String TAG = "IterableApi";
     Context _applicationContext; // Package-private for background initializer access
-    IterableConfig config;
-    String _apiKey; // Package-private for background initializer access
+    volatile IterableConfig config;
+    volatile String _apiKey; // Package-private for background initializer access
     private String _email;
     private String _userId;
     String _userIdUnknown;

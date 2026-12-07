@@ -40,9 +40,10 @@ class IterablePushNotificationUtil {
         if (action == null) {
             return false;
         }
+        boolean initialized = IterableApi.sharedInstance._apiKey != null;
         IterableActionRunner.ActionDispatchResult result = dispatchPendingAction(context, action);
         // Handlers are only configured by initialize(), so before it a NOT_HANDLED action is kept for the init replay.
-        boolean consumed = result != IterableActionRunner.ActionDispatchResult.NOT_HANDLED || IterableApi.sharedInstance._apiKey != null;
+        boolean consumed = result != IterableActionRunner.ActionDispatchResult.NOT_HANDLED || initialized;
         synchronized (heldPushOpens) {
             if (consumed && pendingAction == action) {
                 pendingAction = null;

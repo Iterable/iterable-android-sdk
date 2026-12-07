@@ -2,8 +2,10 @@ package com.iterable.iterableapi;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.util.Log;
@@ -164,6 +166,25 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 assertEquals("storedUser=" + storedUser + " taps=" + c[0] + "," + c[1], c[2], opens.toString());
             }
         }
+    }
+
+    @Test
+    public void testInitDuringAnUnhandledTapDispatchStillReplaysTheAction() throws Exception {
+        previousSession(true);
+        freshProcess();
+        Context initDuringDispatch = new ContextWrapper(getContext()) {
+            @Override
+            public PackageManager getPackageManager() {
+                IterableApi.sharedInstance._apiKey = "apiKey";
+                return super.getPackageManager();
+            }
+        };
+        IterablePushNotificationUtil.handlePushAction(initDuringDispatch, pushIntent("d1_https", "msg-1"));
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder().setAutoPushRegistration(false)
+                .setUrlHandler((uri, context) -> handlerCalls.incrementAndGet() > 0).build());
+        awaitOpens(1);
+        assertEquals("opens=[msg-1:200:] handlerCalls=1", "opens=" + opens + " handlerCalls=" + handlerCalls.get());
     }
 
     @Test
