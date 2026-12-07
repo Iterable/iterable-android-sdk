@@ -20,6 +20,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -185,6 +186,27 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                 .setUrlHandler((uri, context) -> handlerCalls.incrementAndGet() > 0).build());
         awaitOpens(1);
         assertEquals("opens=[msg-1:200:] handlerCalls=1", "opens=" + opens + " handlerCalls=" + handlerCalls.get());
+    }
+
+    @Test
+    public void testOpensFlushedAtInitUseTheSavedOfflineMode() throws Exception {
+        previousSession(true);
+        freshProcess();
+        getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
+                .edit().putBoolean(IterableConstants.SHARED_PREFS_OFFLINE_MODE_KEY, true).commit();
+        IterableApiClient apiClient = spy(IterableApi.sharedInstance.apiClient);
+        IterableApi.sharedInstance.apiClient = apiClient;
+        Field requestProcessor = IterableApiClient.class.getDeclaredField("requestProcessor");
+        requestProcessor.setAccessible(true);
+        List<String> processors = new ArrayList<>();
+        doAnswer(invocation -> processors.add(invocation.getArgument(2) + "="
+                + (requestProcessor.get(apiClient) instanceof OfflineRequestProcessor ? "offline" : "online")))
+                .when(apiClient).trackPushOpen(anyInt(), anyInt(), anyString(), anyBoolean(), any());
+        registerDeepLinkActivity();
+        tap("d1_https", "msg-held");
+        tap("a_noAction", "msg-pending");
+        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+        assertEquals("[msg-held=offline, msg-pending=offline]", processors.toString());
     }
 
     @Test

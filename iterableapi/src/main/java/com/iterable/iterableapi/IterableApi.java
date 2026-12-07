@@ -814,6 +814,7 @@ public class IterableApi {
         sharedInstance.retrieveEmailAndUserId();
         // Requests from the pending push action below read the saved autoRetry when they are built.
         sharedInstance.remoteRetryConfig.loadSaved(context);
+        loadLastSavedConfiguration(context);
 
         // Process a pending push action before registering lifecycle callbacks so attribution
         // is set before the first onForeground(), which otherwise registers for push twice.
@@ -844,7 +845,6 @@ public class IterableApi {
             );
         }
 
-        loadLastSavedConfiguration(context);
         IterablePushNotificationUtil.processPendingAction(context);
 
         if (!sharedInstance.checkSDKInitialization()
