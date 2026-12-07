@@ -397,23 +397,36 @@ public class IterablePushOpenTrackingTest extends BaseTest {
 
     @Test
     public void testUnknownUserOpenIsSentOnceUnderTheUnknownUserId() throws Exception {
-        for (boolean unknownIdOnly : new boolean[]{false, true}) {
+        boolean[][] cases = {{false, false}, {true, false}, {true, true}};
+        for (boolean[] c : cases) {
+            boolean unknownIdOnly = c[0];
+            boolean jwt = c[1];
             previousSession(false);
             if (unknownIdOnly) {
                 IterableApi.getInstance().getKeychain().saveUserIdUnknown("anon-123");
             }
+            if (jwt) {
+                IterableApi.getInstance().getKeychain().saveAuthToken(FUTURE_JWT);
+            }
             freshProcess();
+            jwtRequired = jwt;
             tap("a_noAction", "msg-uua");
-            IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+            CountDownLatch tokenReady = new CountDownLatch(1);
+            IterableConfig config = jwt ? jwtConfig(tokenReady, true) : new IterableConfig.Builder()
                     .setAutoPushRegistration(false)
                     .setEnableUnknownUserActivation(true)
-                    .build());
-            if (!unknownIdOnly) {
-                IterableApi.getInstance().setUnknownUser("anon-123");
+                    .build();
+            try {
+                IterableApi.initialize(getContext(), "apiKey", config);
+                if (!unknownIdOnly) {
+                    IterableApi.getInstance().setUnknownUser("anon-123");
+                }
+                foreground(2);
+                awaitOpens(1);
+            } finally {
+                tokenReady.countDown();
             }
-            foreground(2);
-            awaitOpens(1);
-            assertEquals("unknownIdOnly=" + unknownIdOnly, "[msg-uua:200:anon-123]", opens.toString());
+            assertEquals("unknownIdOnly=" + unknownIdOnly + " jwt=" + jwt, "[msg-uua:200:anon-123]", opens.toString());
         }
     }
 
