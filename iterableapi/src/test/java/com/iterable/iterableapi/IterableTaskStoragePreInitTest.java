@@ -15,6 +15,7 @@ import org.junit.Test;
 import org.robolectric.Robolectric;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -72,8 +73,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
             assertEquals(0, trackRequests());
 
             enterForeground();
-            awaitTasks(0);
-            assertEquals(1, trackRequests());
+            assertSentOnceAndDrained();
 
             IterableApi.sharedInstance.apiClient.dispose();
             resetProcess();
@@ -93,9 +93,8 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         initAfter(SET_EMAIL, true, false);
         assertEquals(1, storage().getNumberOfTasks());
         enterForeground();
-        awaitTasks(0);
 
-        assertEquals(1, trackRequests());
+        assertSentOnceAndDrained();
     }
 
     @Test
@@ -154,6 +153,17 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         }
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(expected, storage().getNumberOfTasks());
+    }
+
+    private void assertSentOnceAndDrained() throws Exception {
+        awaitTasks(0);
+        // Quiet period so a late duplicate send would be counted.
+        for (int i = 0; i < 10; i++) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
+            Thread.sleep(100);
+        }
+        assertEquals(0, storage().getNumberOfTasks());
+        assertEquals(1, trackRequests());
     }
 
     private IterableTaskStorage storage() {
