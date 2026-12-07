@@ -147,7 +147,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     public void testTwoTapsBeforeInitSendOneOpenPerTap() throws Exception {
         String[][] cases = {
                 {"msg-1", "msg-2", "[msg-1:200:, msg-2:200:]", "2"},
-                {"msg-1", "msg-1", "[msg-1:200:]", "1"},
+                {"msg-1", "msg-1", "[msg-1:200:, msg-1:200:]", "2"},
                 {"", "", "[:200:, :200:]", "2"},
                 {null, "msg-2", "[msg-2:200:]", "1"},
         };
@@ -239,7 +239,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     }
 
     @Test
-    public void testOpensRequeuedAfterALogoutMidFlushKeepTheCapAndDedupe() throws Exception {
+    public void testOpensRequeuedAfterALogoutMidFlushKeepTheCap() throws Exception {
         previousSession(false);
         freshProcess();
         tap("a_noAction", "msg-1");
@@ -266,7 +266,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             expected.add("msg-" + i + ":200:");
         }
         assertEquals(expected.toString(), opens.toString());
-        assertFlushLogged("10 sent, 0 dropped over the limit of 10, 0 dropped after 24 hours");
+        assertFlushLogged("10 sent, 1 dropped over the limit of 10, 0 dropped after 24 hours");
     }
 
     @Test

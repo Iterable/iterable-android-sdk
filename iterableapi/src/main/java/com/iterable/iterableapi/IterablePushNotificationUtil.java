@@ -4,7 +4,6 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
-import android.text.TextUtils;
 
 import androidx.core.app.RemoteInput;
 
@@ -12,7 +11,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -81,14 +79,6 @@ class IterablePushNotificationUtil {
     }
 
     private static void holdPushOpen(HeldPushOpen open) {
-        if (!TextUtils.isEmpty(open.messageId)) {
-            Iterator<HeldPushOpen> iterator = heldPushOpens.iterator();
-            while (iterator.hasNext()) {
-                if (open.messageId.equals(iterator.next().messageId)) {
-                    iterator.remove();
-                }
-            }
-        }
         if (heldPushOpens.size() >= MAX_HELD_PUSH_OPENS) {
             droppedOverLimit++;
             IterableLogger.w(TAG, "Dropping held push open, too many held: " + heldPushOpens.remove(0).messageId);
