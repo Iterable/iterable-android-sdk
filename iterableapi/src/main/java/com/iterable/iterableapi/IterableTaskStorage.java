@@ -84,11 +84,16 @@ class IterableTaskStorage {
         }
     }
 
-    static IterableTaskStorage sharedInstance(Context context) {
-        if (sharedInstance == null) {
-            sharedInstance = new IterableTaskStorage(context);
+    static synchronized IterableTaskStorage sharedInstance(Context context) {
+        if (sharedInstance != null) {
+            return sharedInstance;
         }
-        return sharedInstance;
+        IterableTaskStorage storage = new IterableTaskStorage(context);
+        // Not cached without a database, so a later call with a context can open it.
+        if (storage.database != null) {
+            sharedInstance = storage;
+        }
+        return storage;
     }
 
     boolean hasPendingTasks() {
