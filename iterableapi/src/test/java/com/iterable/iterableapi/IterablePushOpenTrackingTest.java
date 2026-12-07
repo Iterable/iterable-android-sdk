@@ -49,7 +49,7 @@ import static org.robolectric.Shadows.shadowOf;
 public class IterablePushOpenTrackingTest extends BaseTest {
 
     private static final String EMAIL = "user@example.com";
-    private static final String FUTURE_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE5MTYyMzkwMjJ9.dMD3MLuHTiO-Qy9PvOoMchNM4CzFIgI7jKVrRtlqlM0";
+    private static final String FUTURE_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjQwNzA5MDg4MDB9.nyNoTjTq05Xm78tHk52i_h4Tj3KrK8Qcyb039ZyIq4o";
     private static final String EXPIRED_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE1MTYyNDkwMjJ9.6Yc3QcBGwCdV1sdKmgOtw4D69P_HUoVqEW3YMuEgH8c";
     private static final String HTTPS_URL = "https://www.example.com/deal/1";
     private static final String[] PUSH_TYPES = {"a_noAction", "b_openApp", "c_openAppHandler", "d1_https", "d2_customScheme"};
@@ -209,8 +209,12 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         registerDeepLinkActivity();
         tap("d1_https", "msg-held");
         tap("a_noAction", "msg-pending");
-        IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
-        assertEquals("[msg-held=offline, msg-pending=offline]", processors.toString());
+        try {
+            IterableApi.initialize(getContext(), "apiKey", appConfig("a_noAction"));
+            assertEquals("[msg-held=offline, msg-pending=offline]", processors.toString());
+        } finally {
+            apiClient.dispose();
+        }
     }
 
     @Test
@@ -551,7 +555,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
             Thread.sleep(50);
         }
-        assertTrue("more than " + count + " opens: " + opens, opens.size() <= count);
+        assertEquals("open count: " + opens, count, opens.size());
     }
 
     private void foreground(int times) {
