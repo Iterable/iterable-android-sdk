@@ -46,6 +46,7 @@ import static org.robolectric.Shadows.shadowOf;
 public class IterablePushOpenTrackingTest extends BaseTest {
 
     private static final String EMAIL = "user@example.com";
+    private static final String FUTURE_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE5MTYyMzkwMjJ9.dMD3MLuHTiO-Qy9PvOoMchNM4CzFIgI7jKVrRtlqlM0";
     private static final String HTTPS_URL = "https://www.example.com/deal/1";
     private static final String[] PUSH_TYPES = {"a_noAction", "b_openApp", "c_openAppHandler", "d1_https", "d2_customScheme"};
 
@@ -285,7 +286,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
                             try {
                                 tokenReady.await(5, TimeUnit.SECONDS);
                             } catch (InterruptedException ignored) { }
-                            return "jwt";
+                            return FUTURE_JWT;
                         }
 
                         @Override
