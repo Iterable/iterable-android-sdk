@@ -70,6 +70,13 @@ class IterablePushNotificationUtil {
         return hasUser && (api.config.authHandler == null || IterableAuthManager.isUnexpired(api.getAuthToken()));
     }
 
+    // Between a JWT login and the merge, opens carry the unknown user ID but the known user's JWT, which the server rejects.
+    private static boolean jwtWouldRejectUnknownUserId() {
+        IterableApi api = IterableApi.sharedInstance;
+        return api.config.authHandler != null && api.getEmail() == null && api._userIdUnknown != null
+                && api.getUserId() != null && !api._userIdUnknown.equals(api.getUserId());
+    }
+
     private static void trackPushOpenWhenIdentified(HeldPushOpen open) {
         synchronized (heldPushOpens) {
             if (!canSendPushOpen()) {
@@ -115,6 +122,7 @@ class IterablePushNotificationUtil {
         long now = IterableUtil.currentTimeMillis();
         int sent = 0;
         int expired = 0;
+        int mismatched = 0;
         for (int i = 0; i < held.size(); i++) {
             HeldPushOpen open = held.get(i);
             if (now - open.heldAtMillis > HELD_PUSH_OPEN_TTL_MS) {
@@ -128,6 +136,11 @@ class IterablePushNotificationUtil {
                     break;
                 }
             }
+            if (jwtWouldRejectUnknownUserId()) {
+                mismatched++;
+                IterableLogger.w(TAG, "Dropping held push open, the unknown user ID does not match the logged-in user's JWT: " + open.messageId);
+                continue;
+            }
             sent++;
             try {
                 open.send();
@@ -136,8 +149,8 @@ class IterablePushNotificationUtil {
             }
         }
         String summary = "Flushed held push opens: " + sent + " sent, " + overLimit + " dropped over the limit of "
-                + MAX_HELD_PUSH_OPENS + ", " + expired + " dropped after 24 hours";
-        if (overLimit + expired > 0) {
+                + MAX_HELD_PUSH_OPENS + ", " + expired + " dropped after 24 hours, " + mismatched + " dropped for a JWT mismatch";
+        if (overLimit + expired + mismatched > 0) {
             IterableLogger.w(TAG, summary);
         } else {
             IterableLogger.d(TAG, summary);
