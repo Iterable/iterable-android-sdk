@@ -383,9 +383,9 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         }
     }
 
-    // Known gap, like track(): the login flush runs before the merge clears _userIdUnknown.
+    // Like track(): the setUserId login flush runs before the merge clears _userIdUnknown.
     @Test
-    public void testJwtUnknownToKnownHeldOpenIsSentUnderTheUnknownUserIdBeforeTheMergeKnownGap() throws Exception {
+    public void testJwtUnknownToKnownHeldOpenIsSentUnderTheUnknownUserIdOnSetUserIdAndUnderTheEmailOnSetEmail() throws Exception {
         for (boolean byEmail : new boolean[]{false, true}) {
             previousSession(false);
             freshProcess();
@@ -548,6 +548,7 @@ public class IterablePushOpenTrackingTest extends BaseTest {
     private IterableConfig jwtConfig(CountDownLatch tokenReady, boolean unknownUsers) {
         return new IterableConfig.Builder()
                 .setAutoPushRegistration(false)
+                .setLogLevel(Log.DEBUG)
                 .setEnableUnknownUserActivation(unknownUsers)
                 .setAuthHandler(new IterableAuthHandler() {
                     @Override
