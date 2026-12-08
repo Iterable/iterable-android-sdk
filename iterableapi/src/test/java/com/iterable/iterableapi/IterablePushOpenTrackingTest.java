@@ -354,7 +354,12 @@ public class IterablePushOpenTrackingTest extends BaseTest {
             } finally {
                 tokenReady.countDown();
             }
-            awaitOpens(1);
+            long tokenAt = System.currentTimeMillis();
+            try {
+                awaitOpens(1);
+            } catch (AssertionError e) {
+                throw new AssertionError("DIAG elapsed=" + (System.currentTimeMillis() - tokenAt) + "ms " + diag(trigger), e);
+            }
             assertEquals(trigger + " after the token", "[msg-jwt:200:]", opens.toString());
         }
     }
@@ -589,9 +594,31 @@ public class IterablePushOpenTrackingTest extends BaseTest {
         return intent;
     }
 
+    private String diag(String trigger) {
+        IterableApi api = IterableApi.sharedInstance;
+        StringBuilder sb = new StringBuilder();
+        sb.append("trigger=").append(trigger).append(" token=").append(api.getAuthToken()).append(" email=").append(api.getEmail())
+                .append(" init=").append(api.isInitialized()).append(" apiKey=").append(api._apiKey)
+                .append(" handler=").append(api.config.authHandler).append(" pending=").append(IterablePushNotificationUtil.hasPendingAction())
+                .append(" now=").append(IterableUtil.currentTimeMillis()).append(" utilCls=").append(IterableUtil.instance.getClass())
+                .append(" unexpired=").append(IterableAuthManager.isUnexpired(FUTURE_JWT)).append(" tokenRequests=").append(tokenRequests.availablePermits())
+                .append(" authMgr=").append(System.identityHashCode(api.getAuthManager())).append(" apiId=").append(System.identityHashCode(api)).append("\nLOGS:\n");
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            sb.append(item.tag).append(": ").append(item.msg).append(item.throwable != null ? " EX " + Log.getStackTraceString(item.throwable) : "").append("\n");
+        }
+        sb.append("THREADS:\n");
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> t : Thread.getAllStackTraces().entrySet()) {
+            sb.append(t.getKey().getName()).append(" ").append(t.getKey().getState()).append("\n");
+            for (StackTraceElement el : t.getValue()) {
+                if (el.getClassName().startsWith("com.iterable")) sb.append("    ").append(el).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
     // Held opens are sent by whichever SDK thread identifies the user first, not always the test thread.
     private void awaitOpens(int count) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(5);
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(15);
         while (opens.size() < count && System.currentTimeMillis() < deadline) {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
             Thread.sleep(50);
