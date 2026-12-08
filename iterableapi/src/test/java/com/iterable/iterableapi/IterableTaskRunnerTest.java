@@ -233,6 +233,83 @@ public class IterableTaskRunnerTest extends BaseTest {
         verify(mockActivityMonitor).removeCallback(taskRunner);
     }
 
+    // region Stored task identity
+
+    private IterableTask storedTask(String path, String data) throws Exception {
+        IterableApiRequest request = new IterableApiRequest("apiKey", path, new JSONObject(data), "POST", null, null, null);
+        return new IterableTask(data, IterableTaskType.API, request.toJSONObject().toString());
+    }
+
+    private void runStoredTasks(String field, String value, IterableTask... tasks) throws Exception {
+        org.robolectric.util.ReflectionHelpers.setField(IterableApi.getInstance(), field, value);
+        IterableTask[] rest = java.util.Arrays.copyOfRange(tasks, 1, tasks.length + 1);
+        when(mockTaskStorage.getNextScheduledTask()).thenReturn(tasks[0], rest);
+        when(mockActivityMonitor.isInForeground()).thenReturn(true);
+        when(mockNetworkConnectivityManager.isConnected()).thenReturn(true);
+        when(mockHealthMonitor.canProcess()).thenReturn(true);
+        for (int i = 0; i < tasks.length; i++) {
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        }
+        taskRunner.onTaskCreated(null);
+        runHandlerTasks(taskRunner);
+    }
+
+    private void assertSent(IterableTask... tasks) throws Exception {
+        for (IterableTask task : tasks) {
+            JSONObject body = new JSONObject(server.takeRequest(1, TimeUnit.SECONDS).getBody().readUtf8());
+            body.remove(IterableConstants.KEY_CREATED_AT);
+            assertEquals(new JSONObject(task.name).toString(), body.toString());
+            verify(mockTaskStorage).deleteTask(task.id);
+        }
+        assertEquals(tasks.length, server.getRequestCount());
+    }
+
+    @Test
+    public void testJwtApp_TasksQueuedForAnotherUserAreDeletedUnsent() throws Exception {
+        IterableAuthHandler authHandler = initApiWithAutoRetry(true);
+        IterableTask otherTrack = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"email\":\"a@x.com\"}");
+        IterableTask otherPurchase = storedTask(IterableConstants.ENDPOINT_TRACK_PURCHASE, "{\"user\":{\"email\":\"a@x.com\"}}");
+        IterableTask current = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"email\":\" B@x.com\"}");
+
+        runStoredTasks("_email", "b@x.com", otherTrack, otherPurchase, current);
+
+        verify(mockTaskStorage).deleteTask(otherTrack.id);
+        verify(mockTaskStorage).deleteTask(otherPurchase.id);
+        assertSent(current);
+        verify(authHandler, never()).onAuthFailure(any());
+        verify(authHandler, never()).onAuthTokenRequested();
+    }
+
+    @Test
+    public void testJwtApp_TasksWithoutIdentityOrOfAnotherKindAreSent() throws Exception {
+        initApiWithAutoRetry(true);
+        org.robolectric.util.ReflectionHelpers.setField(IterableApi.getInstance(), "_userIdUnknown", "unknown-1");
+        IterableTask otherUser = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"userId\":\"user-2\"}");
+        IterableTask noIdentity = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"eventName\":\"e\"}");
+        IterableTask unknownUser = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"userId\":\"unknown-1\"}");
+        IterableTask byEmail = storedTask(IterableConstants.ENDPOINT_UPDATE_CART, "{\"user\":{\"email\":\"a@x.com\"}}");
+        IterableTask current = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"userId\":\"user-1\"}");
+
+        runStoredTasks("_userId", "user-1", otherUser, noIdentity, unknownUser, byEmail, current);
+
+        verify(mockTaskStorage).deleteTask(otherUser.id);
+        assertSent(noIdentity, unknownUser, byEmail, current);
+    }
+
+    @Test
+    public void testNonJwtApp_TaskQueuedForAnotherUserIsSent() throws Exception {
+        IterableApi.sharedInstance = IterableTestUtils.newApiWithInlineRequests();
+        IterableApi.initialize(ApplicationProvider.getApplicationContext(), IterableTestUtils.apiKey,
+                new IterableConfig.Builder().setAutoPushRegistration(false).build());
+        IterableTask other = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"email\":\"a@x.com\"}");
+
+        runStoredTasks("_email", "b@x.com", other);
+
+        assertSent(other);
+    }
+
+    // endregion
+
     // region Auto-Retry on JWT Failure Tests
 
     private String createJwt401ResponseBody() throws Exception {
