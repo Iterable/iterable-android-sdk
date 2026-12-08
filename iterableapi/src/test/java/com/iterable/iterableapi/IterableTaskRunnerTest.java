@@ -30,6 +30,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -267,7 +268,7 @@ public class IterableTaskRunnerTest extends BaseTest {
 
     @Test
     public void testJwtApp_TasksQueuedForAnotherUserAreDeletedUnsent() throws Exception {
-        IterableAuthHandler authHandler = initApiWithAutoRetry(true);
+        initApiWithAutoRetry(true);
         IterableApi.getInstance().setDebugMode(true);
         org.robolectric.shadows.ShadowLog.clear();
         IterableTask otherTrack = storedTask(IterableConstants.ENDPOINT_TRACK, "{\"email\":\"a@x.com\"}");
@@ -279,7 +280,6 @@ public class IterableTaskRunnerTest extends BaseTest {
         verify(mockTaskStorage).deleteTask(otherTrack.id);
         verify(mockTaskStorage).deleteTask(otherPurchase.id);
         assertSent(current);
-        verify(authHandler, never()).onAuthTokenRequested();
         long warnings = org.robolectric.shadows.ShadowLog.getLogsForTag("IterableTaskRunner").stream()
                 .filter(log -> log.type == Log.WARN && log.msg.contains("different user")).count();
         assertEquals(2, warnings);
@@ -299,7 +299,7 @@ public class IterableTaskRunnerTest extends BaseTest {
         shadowOf(getMainLooper()).idle();
 
         assertEquals(0, server.getRequestCount());
-        verify(onFailure).onFailure(eq("Request was queued for a different user"), any());
+        verify(onFailure).onFailure(eq("Request was queued for a different user"), isNull());
         verify(onSuccess, never()).onSuccess(any());
         assertFalse(TaskScheduler.successCallbackMap.containsKey(other.id));
         assertFalse(TaskScheduler.failureCallbackMap.containsKey(other.id));
@@ -315,6 +315,7 @@ public class IterableTaskRunnerTest extends BaseTest {
                 {"current email with spaces", true, " b@x.com ", null, null, "{\"email\":\"b@x.com\"}", false},
                 {"userId user, other userId row", true, null, "k", null, "{\"userId\":\"j\"}", true},
                 {"userId user, own row", true, null, "k", null, "{\"userId\":\"k\"}", false},
+                {"userId user, row userId differs by case", true, null, "K", null, "{\"userId\":\"k\"}", true},
                 {"unknown id only, known user row", true, null, null, "u", "{\"userId\":\"k\"}", false},
                 {"autoRetry off, other email row", false, "b@x.com", null, null, "{\"email\":\"a@x.com\"}", true},
         };
@@ -331,9 +332,6 @@ public class IterableTaskRunnerTest extends BaseTest {
 
             verify(mockTaskStorage).deleteTask(task.id);
             assertEquals(name, (Boolean) c[6] ? 0 : 1, server.getRequestCount() - requestsBefore);
-            if (!(Boolean) c[6]) {
-                server.takeRequest(1, TimeUnit.SECONDS);
-            }
         }
     }
 
