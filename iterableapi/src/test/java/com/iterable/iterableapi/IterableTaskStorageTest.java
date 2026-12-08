@@ -69,4 +69,14 @@ public class IterableTaskStorageTest extends BaseTest {
         assertTrue(storage.updateIsProcessing(firstId, false));
         assertEquals(firstId, storage.getNextScheduledTask().id);
     }
+
+    @Test
+    public void deleteAllTasksForgetsTheDeletedTaskIds() {
+        String id = storage.createTask("first", IterableTaskType.API, "{}");
+        assertTrue(storage.isCreatedInThisProcess(id));
+
+        storage.deleteAllTasks();
+
+        assertFalse(storage.isCreatedInThisProcess(id));
+    }
 }

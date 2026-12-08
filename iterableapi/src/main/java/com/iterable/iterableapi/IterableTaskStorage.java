@@ -361,7 +361,10 @@ class IterableTaskStorage {
         if (!isDatabaseReady()) {
             return;
         }
+        // Not clear(), which would drop the id of a task being inserted by createTask.
+        ArrayList<String> deletedIds = getAllTaskIds();
         int numberOfRowsDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, null, null);
+        taskIdsCreatedInThisProcess.removeAll(deletedIds);
         IterableLogger.v(TAG, "Deleted " + numberOfRowsDeleted + " offline tasks");
     }
 
