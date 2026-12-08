@@ -13,7 +13,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 - Calling `setEmail` or `setUserId` before `IterableApi.initialize` no longer stops offline mode from working until the app process ends. Since 3.11.1, new requests in that process were sent right away without being saved, so ones made while the device was offline were lost. Requests saved before that process started weren't sent, and a logout or user change didn't delete them. After upgrading, requests left in the queue by 3.11.1 or 3.11.2 are sent for the user who saved them when the app is next in the foreground and online, whatever the offline mode setting. In apps with an `authHandler`, the ones queued for a different email or userId are deleted instead, see below.
-- In apps with an `authHandler`, a request saved before the app process started is now deleted without being sent if it was queued for a different email or a different userId than the current user's. Requests saved since the app process started are sent as before.
+- In apps with an `authHandler`, while an email or userId is set, a request saved before the app process started is now deleted without being sent if it was queued for a different email than the current email, or a different userId than the current userId and the unknown user's id. Requests saved since the app process started are sent as before.
 - A remote configuration response without `offlineMode` no longer stops the SDK from reading `autoRetry`. Each field is now applied on its own, and a missing `offlineMode` keeps the saved value. If the remote configuration request fails, the saved values are kept, and an error response body is no longer read as a configuration.
 
 ## [3.11.2]
