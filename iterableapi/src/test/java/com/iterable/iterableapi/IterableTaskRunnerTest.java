@@ -281,6 +281,26 @@ public class IterableTaskRunnerTest extends BaseTest {
     }
 
     @Test
+    public void testJwtApp_DroppedTaskCallsItsFailureHandler() throws Exception {
+        initApiWithAutoRetry(true);
+        new TaskScheduler(mockTaskStorage, taskRunner, requestDispatcher);
+        IterableTask other = storedTask(IterableConstants.ENDPOINT_INAPP_CONSUME, "{\"email\":\"a@x.com\"}");
+        IterableHelper.SuccessHandler onSuccess = mock(IterableHelper.SuccessHandler.class);
+        IterableHelper.FailureHandler onFailure = mock(IterableHelper.FailureHandler.class);
+        TaskScheduler.successCallbackMap.put(other.id, onSuccess);
+        TaskScheduler.failureCallbackMap.put(other.id, onFailure);
+
+        runStoredTasks("_email", "b@x.com", other);
+        shadowOf(getMainLooper()).idle();
+
+        assertEquals(0, server.getRequestCount());
+        verify(onFailure).onFailure(eq("Request was queued for a different user"), any());
+        verify(onSuccess, never()).onSuccess(any());
+        assertFalse(TaskScheduler.successCallbackMap.containsKey(other.id));
+        assertFalse(TaskScheduler.failureCallbackMap.containsKey(other.id));
+    }
+
+    @Test
     public void testJwtApp_TasksWithoutIdentityOrOfAnotherKindAreSent() throws Exception {
         initApiWithAutoRetry(true);
         org.robolectric.util.ReflectionHelpers.setField(IterableApi.getInstance(), "_userIdUnknown", "unknown-1");
