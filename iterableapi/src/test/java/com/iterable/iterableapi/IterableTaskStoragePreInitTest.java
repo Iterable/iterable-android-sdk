@@ -70,6 +70,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
     @After
     public void tearDown() throws Exception {
         IterableApi.sharedInstance.apiClient.dispose();
+        IterableApi.sharedInstance.getAuthManager().reset();
         IterableTaskStorage storage = IterableTaskStorage.sharedInstance(getContext());
         storage.deleteAllTasks();
         resetProcess();
