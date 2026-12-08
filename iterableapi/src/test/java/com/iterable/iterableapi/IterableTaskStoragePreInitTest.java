@@ -90,15 +90,21 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         JSONObject body = new JSONObject().put(IterableConstants.KEY_EVENT_NAME, "earlier");
         IterableApiRequest request = new IterableApiRequest("key", IterableConstants.ENDPOINT_TRACK, body,
                 IterableApiRequest.POST, null, null, null);
-        assertNotNull(IterableTaskStorage.sharedInstance(getContext())
-                .createTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString()));
-        resetProcess();
+        for (boolean offlineMode : new boolean[]{true, false}) {
+            assertNotNull(IterableTaskStorage.sharedInstance(getContext())
+                    .createTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString()));
+            resetProcess();
 
-        initAfter(SET_EMAIL, true, false);
-        assertEquals(1, storage().getNumberOfTasks());
-        enterForeground();
+            initAfter(SET_EMAIL, offlineMode, false);
+            assertEquals(1, storage().getNumberOfTasks());
+            enterForeground();
 
-        assertSentOnceAndDrained();
+            assertSentOnceAndDrained();
+
+            IterableApi.sharedInstance.apiClient.dispose();
+            resetProcess();
+            paths.clear();
+        }
     }
 
     @Test
