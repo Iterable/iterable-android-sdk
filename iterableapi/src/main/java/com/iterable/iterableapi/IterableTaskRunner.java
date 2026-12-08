@@ -204,10 +204,8 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
-        if (isQueuedForAnotherUser(task)) {
-            IterableLogger.w(TAG, "Deleting stored task " + task.id + " without sending it: it was queued for a different user");
-            callTaskCompletedListeners(task.id, TaskResult.FAILURE,
-                    IterableApiResponse.failure(0, "", null, "Request was queued for a different user"));
+        if (!taskStorage.isCreatedInThisProcess(task.id) && isQueuedForAnotherUser(task)) {
+            IterableLogger.w(TAG, "Deleting stored task " + task.id + " without sending it: it was queued for a different user in an earlier app session");
             taskStorage.deleteTask(task.id);
             runNow();
             return;

@@ -30,7 +30,6 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -237,6 +236,7 @@ public class IterableTaskRunnerTest extends BaseTest {
 
     // region Stored task identity
 
+    // Unless stubbed, the mocked storage reports a task as created in an earlier process.
     private IterableTask storedTask(String path, String data) throws Exception {
         IterableApiRequest request = new IterableApiRequest("apiKey", path, new JSONObject(data), "POST", null, null, null);
         return new IterableTask(data, IterableTaskType.API, request.toJSONObject().toString());
@@ -286,28 +286,8 @@ public class IterableTaskRunnerTest extends BaseTest {
     }
 
     @Test
-    public void testJwtApp_DroppedTaskCallsItsFailureHandler() throws Exception {
-        initApiWithAutoRetry(true);
-        new TaskScheduler(mockTaskStorage, taskRunner, requestDispatcher);
-        IterableTask other = storedTask(IterableConstants.ENDPOINT_INAPP_CONSUME, "{\"email\":\"a@x.com\"}");
-        IterableHelper.SuccessHandler onSuccess = mock(IterableHelper.SuccessHandler.class);
-        IterableHelper.FailureHandler onFailure = mock(IterableHelper.FailureHandler.class);
-        TaskScheduler.successCallbackMap.put(other.id, onSuccess);
-        TaskScheduler.failureCallbackMap.put(other.id, onFailure);
-
-        runStoredTasks("_email", "b@x.com", other);
-        shadowOf(getMainLooper()).idle();
-
-        assertEquals(0, server.getRequestCount());
-        verify(onFailure).onFailure(eq("Request was queued for a different user"), isNull());
-        verify(onSuccess, never()).onSuccess(any());
-        assertFalse(TaskScheduler.successCallbackMap.containsKey(other.id));
-        assertFalse(TaskScheduler.failureCallbackMap.containsKey(other.id));
-    }
-
-    @Test
-    public void testJwtApp_StoredTaskIsDroppedOnlyWhenItsUserIsKnownToDiffer() throws Exception {
-        // name, autoRetry, _email, _userId, _userIdUnknown, row data, dropped
+    public void testJwtApp_StoredTaskIsDroppedOnlyWhenFromAnEarlierProcessAndItsUserIsKnownToDiffer() throws Exception {
+        // name, autoRetry, _email, _userId, _userIdUnknown, row data, dropped, created in this process
         Object[][] cases = {
                 {"no current user, userId row", true, null, null, null, "{\"userId\":\"k\"}", false},
                 {"no current user, email row", true, null, null, null, "{\"email\":\"a@x.com\"}", false},
@@ -318,6 +298,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 {"userId user, row userId differs by case", true, null, "K", null, "{\"userId\":\"k\"}", true},
                 {"unknown id only, known user row", true, null, null, "u", "{\"userId\":\"k\"}", false},
                 {"autoRetry off, other email row", false, "b@x.com", null, null, "{\"email\":\"a@x.com\"}", true},
+                {"this process, other email row", true, "b@x.com", null, null, "{\"email\":\"a@x.com\"}", false, true},
+                {"this process, other userId row", true, null, "k", null, "{\"userId\":\"j\"}", false, true},
         };
         for (Object[] c : cases) {
             String name = (String) c[0];
@@ -326,6 +308,7 @@ public class IterableTaskRunnerTest extends BaseTest {
             org.robolectric.util.ReflectionHelpers.setField(IterableApi.getInstance(), "_userId", c[3]);
             IterableTask task = storedTask(IterableConstants.ENDPOINT_TRACK, (String) c[5]);
             clearInvocations(mockTaskStorage);
+            when(mockTaskStorage.isCreatedInThisProcess(task.id)).thenReturn(c.length > 7 && (Boolean) c[7]);
             int requestsBefore = server.getRequestCount();
 
             runStoredTasks("_userIdUnknown", (String) c[4], task);

@@ -41,6 +41,8 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
     private static final PreInitCall NONE = api -> { };
 
     private MockWebServer server;
+    private IterableAuthHandler authHandler;
+    private boolean wasConnected;
     private final List<String> paths = Collections.synchronizedList(new ArrayList<>());
 
     @Before
@@ -54,6 +56,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
             }
         });
         IterableApi.overrideURLEndpointPath(server.url("").toString());
+        wasConnected = ReflectionHelpers.getField(IterableNetworkConnectivityManager.sharedInstance(getContext()), "isConnected");
         resetProcess();
         IterableTaskStorage.sharedInstance(getContext()).deleteAllTasks();
         resetProcess();
@@ -65,6 +68,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         IterableTaskStorage storage = IterableTaskStorage.sharedInstance(getContext());
         storage.deleteAllTasks();
         resetProcess();
+        ReflectionHelpers.setField(IterableNetworkConnectivityManager.sharedInstance(getContext()), "isConnected", wasConnected);
         server.shutdown();
     }
 
@@ -105,6 +109,48 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
             resetProcess();
             paths.clear();
         }
+    }
+
+    @Test
+    public void jwtAppSendsRequestQueuedInThisProcessBeforeUpdateEmail() throws Exception {
+        authHandler = jwtAuthHandler();
+
+        initAfter(NONE, true, false);
+        IterableApi.getInstance().setEmail("old@x.com");
+        IterableApi.getInstance().track("event");
+        IterableApi.getInstance().updateEmail("new@x.com");
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("new@x.com", IterableApi.getInstance().getEmail());
+        enterForeground();
+        assertSentOnceAndDrained();
+    }
+
+    @Test
+    public void jwtAppSendsUnknownUserRequestQueuedInThisProcessAfterSetUserId() throws Exception {
+        authHandler = jwtAuthHandler();
+
+        initAfter(NONE, true, false);
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_userIdUnknown", "unknown-1");
+        IterableApi.getInstance().track("event");
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_userId", "known-1");
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_userIdUnknown", null);
+        enterForeground();
+        assertSentOnceAndDrained();
+    }
+
+    @Test
+    public void jwtAppDeletesUnsentRequestsFromEarlierProcessQueuedForADifferentUser() throws Exception {
+        authHandler = jwtAuthHandler();
+        IterableTaskStorage earlier = IterableTaskStorage.sharedInstance(getContext());
+        assertNotNull(earlier.createTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, trackRequest("other@x.com")));
+        assertNotNull(earlier.createTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, trackRequest("user@x.com")));
+        resetProcess();
+
+        initAfter(NONE, true, false);
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_email", "user@x.com");
+        enterForeground();
+
+        assertSentOnceAndDrained();
     }
 
     @Test
@@ -162,11 +208,35 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         preInit.run(IterableApi.getInstance());
         getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_SAVED_CONFIGURATION, Context.MODE_PRIVATE)
                 .edit().putBoolean(IterableConstants.SHARED_PREFS_OFFLINE_MODE_KEY, offlineMode).commit();
-        IterableApi.initialize(getContext(), "key", new IterableConfig.Builder().setAutoPushRegistration(false).build());
+        IterableApi.initialize(getContext(), "key", new IterableConfig.Builder().setAutoPushRegistration(false)
+                .setAuthHandler(authHandler).build());
         if (setUserAfterInit) {
             IterableApi.getInstance().setEmail("user@x.com");
         }
         shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static IterableAuthHandler jwtAuthHandler() {
+        return new IterableAuthHandler() {
+            @Override
+            public String onAuthTokenRequested() {
+                return "jwt";
+            }
+
+            @Override
+            public void onTokenRegistrationSuccessful(String authToken) {
+            }
+
+            @Override
+            public void onAuthFailure(AuthFailure authFailure) {
+            }
+        };
+    }
+
+    private static String trackRequest(String email) throws Exception {
+        JSONObject body = new JSONObject().put(IterableConstants.KEY_EMAIL, email).put(IterableConstants.KEY_EVENT_NAME, "earlier");
+        return new IterableApiRequest("key", IterableConstants.ENDPOINT_TRACK, body,
+                IterableApiRequest.POST, null, null, null).toJSONObject().toString();
     }
 
     private void enterForeground() {
