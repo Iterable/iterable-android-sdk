@@ -44,6 +44,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
     private IterableAuthHandler authHandler;
     private boolean wasConnected;
     private final List<String> paths = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> trackBodies = Collections.synchronizedList(new ArrayList<>());
 
     @Before
     public void setUp() throws Exception {
@@ -51,7 +52,11 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         server.setDispatcher(new Dispatcher() {
             @Override
             public MockResponse dispatch(RecordedRequest request) {
-                paths.add(request.getPath().split("\\?")[0]);
+                String path = request.getPath().split("\\?")[0];
+                paths.add(path);
+                if (TRACK_PATH.equals(path)) {
+                    trackBodies.add(request.getBody().readUtf8());
+                }
                 return new MockResponse().setResponseCode(200).setBody("{}");
             }
         });
@@ -151,6 +156,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         enterForeground();
 
         assertSentOnceAndDrained();
+        assertEquals("user@x.com", new JSONObject(trackBodies.get(0)).getString(IterableConstants.KEY_EMAIL));
     }
 
     @Test
