@@ -295,10 +295,11 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                         && !identity.getString(IterableConstants.KEY_EMAIL).trim().equalsIgnoreCase(email.trim());
             }
             String userId = api.getUserId();
-            String unknownUserId = api._userIdUnknown;
-            if (identity.isNull(IterableConstants.KEY_USER_ID) || (userId == null && unknownUserId == null)) {
+            // With only the unknown id restored, a row may still belong to the known user whose token was loaded.
+            if (identity.isNull(IterableConstants.KEY_USER_ID) || userId == null) {
                 return false;
             }
+            String unknownUserId = api._userIdUnknown;
             String rowUserId = identity.getString(IterableConstants.KEY_USER_ID);
             return !rowUserId.equals(userId) && !rowUserId.equals(unknownUserId);
         } catch (Exception e) {
