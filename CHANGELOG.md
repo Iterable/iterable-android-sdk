@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 - A remote configuration response without `offlineMode` no longer stops the SDK from reading `autoRetry`. Each field is now applied on its own, and a missing `offlineMode` keeps the saved value. If the remote configuration request fails, the saved values are kept, and an error response body is no longer read as a configuration.
+- `IterableInAppManager.showMessage` no longer displays an in-app message whose expiration has passed. Automatic display and `getMessages()` already skipped expired messages, but an app that kept a message, or looked one up by ID (as the React Native SDK does), could still show it after it expired. `showMessage` doesn't mark the expired message as read or consume it, whatever the value of `consume`, and doesn't call the click callback. In the inbox's popup mode, tapping an expired message that is still in the list now shows nothing; the inbox still marks it as read. This matches iOS.
 
 ## [3.11.2]
 

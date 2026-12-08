@@ -277,6 +277,9 @@ public class IterableInAppManager implements IterableActivityMonitor.AppStateCal
      * <p><b>Threading:</b> Main-thread calls are synchronous. Other calls are queued, so the
      * message's read/consumed state changes after this method returns. The callback runs on main.
      *
+     * <p><b>Expiration:</b> A message whose expiration has passed, as filtered by
+     * {@link #getMessages()}, is not shown. It is left as is and the callback is not called.
+     *
      * @param message message to display
      * @param consume whether to consume the message after display
      * @param clickCallback callback for clicked links, or {@code null}
@@ -291,6 +294,10 @@ public class IterableInAppManager implements IterableActivityMonitor.AppStateCal
                     showMessage(message, consume, clickCallback, inAppLocation);
                 }
             });
+            return;
+        }
+        if (isMessageExpired(message)) {
+            IterableLogger.d(TAG, "Not showing message " + message.getMessageId() + ": it has expired");
             return;
         }
         if (displayer.showMessage(message, inAppLocation, new IterableHelper.IterableUrlCallback() {
