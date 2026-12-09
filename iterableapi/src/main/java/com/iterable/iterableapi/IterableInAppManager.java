@@ -507,6 +507,12 @@ public class IterableInAppManager implements IterableActivityMonitor.AppStateCal
                 }
 
                 if (response == InAppResponse.SHOW) {
+                    // onNewInApp can block (the React Native handler waits up to 2 seconds for JS),
+                    // so the message may have expired since getMessages() returned it.
+                    if (isMessageExpired(message)) {
+                        IterableLogger.d(TAG, "Skipping message " + message.getMessageId() + ": it expired during onNewInApp");
+                        continue;
+                    }
                     boolean consume = !message.isInboxMessage();
                     showMessage(message, consume, null);
                     return;
