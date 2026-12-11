@@ -381,6 +381,54 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
+    public void gateOn_burstRetryFiringPastTheDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+        enableGate();
+        assertBurstRetryFiringAtElapsedMillis(60_000, true);
+        task = newTask();
+        assertBurstRetryFiringAtElapsedMillis(60_001, false);
+        verify(storage, never()).deleteTask(anyString());
+    }
+
+    // The handler delay runs on uptime, which stops in deep sleep, so the burst clock jumps ahead before it fires.
+    void assertBurstRetryFiringAtElapsedMillis(long elapsedMillis, boolean sent) throws Exception {
+        enqueue(503, 3);
+        send();
+        int sentBefore = server.getRequestCount();
+        clockSkewMillis += elapsedMillis - 2_000;
+        advance(2_000);
+        if (sent) {
+            assertEquals(sentBefore + 1, server.getRequestCount());
+            return;
+        }
+        assertEquals("no burst send past the deadline", sentBefore, server.getRequestCount());
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        List<String> warnings = new ArrayList<>();
+        for (ShadowLog.LogItem item : warnings()) {
+            if (item.msg.contains(task.id)) {
+                warnings.add(item.msg);
+            }
+        }
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).contains("retry burst exhausted, retrying every 60 s"));
+    }
+
+    @Test
+    public void gateOn_runNowPastTheBurstDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+        enableGate();
+        enqueue(503, 3);
+        send();
+        advance(1_000);
+        clockSkewMillis += 60_000;
+        send();
+        assertEquals("no burst send past the deadline", 1, server.getRequestCount());
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        assertEquals(1, warnings().size());
+        verify(storage, never()).deleteTask(anyString());
+    }
+
+    @Test
     public void gateOn_429_refundsTheAttemptAndKeepsTheBurstGoing() throws Exception {
         enableGate(3);
         server.enqueue(new MockResponse().setResponseCode(503));

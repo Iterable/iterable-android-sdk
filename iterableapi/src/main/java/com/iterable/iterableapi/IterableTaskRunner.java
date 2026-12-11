@@ -245,6 +245,15 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                 scheduleRetry(holdMillis);
                 return;
             }
+            // The burst retry was approved when scheduled; a late fire (deep sleep) or runNow can land past the deadline.
+            if (held != null && held.burstStartMillis >= 0 && !held.burstOver
+                    && new IterableNetworkRetryClassifier(retryPolicy).isPastDeadline(
+                            held.burstStartMillis, requestDispatcher.elapsedRealtimeMillis())) {
+                held.burstOver = true;
+                warnOnce(task, held, "burst deadline passed before the retry was sent");
+                scheduleRetry(RETRY_INTERVAL_MILLIS);
+                return;
+            }
         }
 
         if (!taskStorage.markTaskProcessingIfAvailable(task.id)) {
@@ -363,14 +372,21 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             }
             state.burstOver = true;
         }
-        if (state != null && !state.warned) {
-            state.warned = true;
-            String reason = state.burstOver ? "retry burst exhausted, retrying every 60 s"
-                    : "stays queued on the 60 s cadence without a retry burst";
-            IterableLogger.w(TAG, "Offline task " + task.id + " (" + task.name + ") " + reason
-                    + ", response code " + response.responseCode);
+        if (state != null) {
+            warnOnce(task, state, "response code " + response.responseCode);
         }
         return RETRY_INTERVAL_MILLIS;
+    }
+
+    @WorkerThread
+    private void warnOnce(@NonNull IterableTask task, @NonNull RetryState state, @NonNull String detail) {
+        if (state.warned) {
+            return;
+        }
+        state.warned = true;
+        String reason = state.burstOver ? "retry burst exhausted, retrying every 60 s"
+                : "stays queued on the 60 s cadence without a retry burst";
+        IterableLogger.w(TAG, "Offline task " + task.id + " (" + task.name + ") " + reason + ", " + detail);
     }
 
     @WorkerThread
