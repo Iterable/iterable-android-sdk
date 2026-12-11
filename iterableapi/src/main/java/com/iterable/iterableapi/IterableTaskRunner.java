@@ -314,7 +314,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             jsonData.getJSONObject("data").put(IterableConstants.KEY_CREATED_AT, task.createdAt / 1000);
             return jsonData;
         } catch (JSONException e) {
-            e.printStackTrace();
+            IterableLogger.e(TAG, "Unreadable offline task " + task.id + ": " + e.getClass().getSimpleName());
         }
         return null;
     }
