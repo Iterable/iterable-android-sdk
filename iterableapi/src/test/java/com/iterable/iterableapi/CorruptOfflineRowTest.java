@@ -121,6 +121,18 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     @Test
+    public void testNumericRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":5,\"data\":{}}", "API");
+    }
+
+    @Test
+    public void testUnknownRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":\"PUT\",\"data\":{}}", "API");
+    }
+
+    @Test
     public void testUnknownTaskTypeRowIsDropped() throws Exception {
         assertCorruptRowDroppedAndValidTaskSent(validRequestData(), "PUSH");
     }
