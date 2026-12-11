@@ -381,7 +381,7 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void gateOn_burstRetryFiringPastTheDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+    public void gateOn_burstRetryFiringPastTheDeadlineIsSentOnceThenMovesToThe60SecondCadence() throws Exception {
         enableGate();
         assertBurstRetryFiringAtElapsedMillis(60_000, true);
         task = newTask();
@@ -390,17 +390,16 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     // The handler delay runs on uptime, which stops in deep sleep, so the burst clock jumps ahead before it fires.
-    void assertBurstRetryFiringAtElapsedMillis(long elapsedMillis, boolean sent) throws Exception {
-        enqueue(503, 3);
+    void assertBurstRetryFiringAtElapsedMillis(long elapsedMillis, boolean withinDeadline) throws Exception {
+        enqueue(503, 4);
         send();
         int sentBefore = server.getRequestCount();
         clockSkewMillis += elapsedMillis - 2_000;
         advance(2_000);
-        if (sent) {
-            assertEquals(sentBefore + 1, server.getRequestCount());
+        assertEquals("sent when the retry fires", sentBefore + 1, server.getRequestCount());
+        if (withinDeadline) {
             return;
         }
-        assertEquals("no burst send past the deadline", sentBefore, server.getRequestCount());
         assertNextSendAfter(60_000);
         assertNextSendAfter(60_000);
         List<String> warnings = new ArrayList<>();
@@ -414,18 +413,74 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void gateOn_runNowPastTheBurstDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+    public void gateOn_runNowPastTheBurstDeadlineIsSentOnceThenMovesToThe60SecondCadence() throws Exception {
         enableGate();
-        enqueue(503, 3);
+        enqueue(503, 4);
         send();
         advance(1_000);
         clockSkewMillis += 60_000;
         send();
-        assertEquals("no burst send past the deadline", 1, server.getRequestCount());
+        assertEquals("sent right away", 2, server.getRequestCount());
         assertNextSendAfter(60_000);
         assertNextSendAfter(60_000);
         assertEquals(1, warnings().size());
         verify(storage, never()).deleteTask(anyString());
+    }
+
+    @Test
+    public void gateOn_429HoldEndingPastTheBurstDeadlineIsSentWhenTheHoldEnds() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(429));
+        enqueue(503, 2);
+        send();
+        assertNextSendAfter(2_000);
+        assertEquals(429, lastResponse().responseCode);
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        assertExhaustedWarningOnce();
+    }
+
+    @Test
+    public void gateOn_401PauseEndingPastTheBurstDeadlineIsSentWhenTheTokenArrives() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(401));
+        enqueue(503, 2);
+        send();
+        assertNextSendAfter(2_000);
+        assertEquals(401, lastResponse().responseCode);
+        advance(300_000);
+        runner.onAuthTokenReady();
+        idle();
+        assertEquals("sent when the token arrives", 3, server.getRequestCount());
+        assertNextSendAfter(60_000);
+        assertExhaustedWarningOnce();
+    }
+
+    @Test
+    public void gateOn_429HoldEndingPastTheBurstDeadline_doesNotHoldTheQueueAnExtra60Seconds() throws Exception {
+        enableGate();
+        IterableTask head = task;
+        IterableTask second = newTask();
+        List<String> sentIds = useQueue(head, second);
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(429));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        assertNextSendAfter(2_000);
+        advance(59_999);
+        assertEquals(2, server.getRequestCount());
+        advance(1);
+        assertEquals(4, server.getRequestCount());
+        assertEquals(Arrays.asList(head.id, head.id, head.id, second.id), sentIds);
+    }
+
+    void assertExhaustedWarningOnce() {
+        List<ShadowLog.LogItem> warnings = warnings();
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0).msg, warnings.get(0).msg.contains("retry burst exhausted, retrying every 60 s"));
     }
 
     @Test
@@ -641,32 +696,7 @@ public class OfflineRetryGateTest extends BaseTest {
         enableGate();
         IterableTask head = task;
         IterableTask second = newTask();
-        List<IterableTask> queue = new ArrayList<>(Arrays.asList(head, second));
-        Set<String> processing = new HashSet<>();
-        when(storage.getNextScheduledTask()).thenAnswer(invocation -> {
-            for (IterableTask queued : queue) {
-                if (!processing.contains(queued.id)) {
-                    return queued;
-                }
-            }
-            return null;
-        });
-        when(storage.markTaskProcessingIfAvailable(anyString()))
-                .thenAnswer(invocation -> processing.add(invocation.getArgument(0)));
-        doAnswer(invocation -> {
-            if (!(Boolean) invocation.getArgument(1)) {
-                processing.remove(invocation.<String>getArgument(0));
-            }
-            return true;
-        }).when(storage).updateIsProcessing(anyString(), anyBoolean());
-        doAnswer(invocation -> {
-            String id = invocation.getArgument(0);
-            queue.removeIf(queued -> queued.id.equals(id));
-            processing.remove(id);
-            return null;
-        }).when(storage).deleteTask(anyString());
-        List<String> sentIds = new ArrayList<>();
-        runner.addTaskCompletedListener((taskId, result, response) -> sentIds.add(taskId));
+        List<String> sentIds = useQueue(head, second);
         server.enqueue(new MockResponse().setResponseCode(429));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
@@ -710,6 +740,36 @@ public class OfflineRetryGateTest extends BaseTest {
         send();
         assertNextSendAfter(60_000);
         assertEquals(0, warnings().size());
+    }
+
+    List<String> useQueue(IterableTask... tasks) {
+        List<IterableTask> queue = new ArrayList<>(Arrays.asList(tasks));
+        Set<String> processing = new HashSet<>();
+        when(storage.getNextScheduledTask()).thenAnswer(invocation -> {
+            for (IterableTask queued : queue) {
+                if (!processing.contains(queued.id)) {
+                    return queued;
+                }
+            }
+            return null;
+        });
+        when(storage.markTaskProcessingIfAvailable(anyString()))
+                .thenAnswer(invocation -> processing.add(invocation.getArgument(0)));
+        doAnswer(invocation -> {
+            if (!(Boolean) invocation.getArgument(1)) {
+                processing.remove(invocation.<String>getArgument(0));
+            }
+            return true;
+        }).when(storage).updateIsProcessing(anyString(), anyBoolean());
+        doAnswer(invocation -> {
+            String id = invocation.getArgument(0);
+            queue.removeIf(queued -> queued.id.equals(id));
+            processing.remove(id);
+            return null;
+        }).when(storage).deleteTask(anyString());
+        List<String> sentIds = new ArrayList<>();
+        runner.addTaskCompletedListener((taskId, result, response) -> sentIds.add(taskId));
+        return sentIds;
     }
 
     void exhaustBurst() {
