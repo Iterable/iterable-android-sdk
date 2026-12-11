@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
-import okhttp3.mockwebserver.SocketPolicy;
+import okhttp3.mockwebserver.RecordedRequest;
 
 import static android.os.Looper.getMainLooper;
 import static org.junit.Assert.assertEquals;
@@ -43,6 +43,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(TestRunner.class)
 public class OfflineRetryGateTest extends BaseTest {
+    private static final String PROTOCOL_HANDLERS = "java.protocol.handler.pkgs";
     private IterableTaskStorage storage;
     private IterableRemoteRetryConfig remoteRetryConfig;
     private IterableTaskRunner runner;
@@ -143,8 +144,29 @@ public class OfflineRetryGateTest extends BaseTest {
 
     @Test
     public void gateOff_postSendCode0_isKept() throws Exception {
-        assertKeptOn60SecondCadence(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), 0);
+        assertPostSendDropKept();
         assertFalse(responses.get(0).networkFailure);
+    }
+
+    // A MockWebServer disconnect costs about 6 s of real read timeouts, so the drop comes from the failing:// handler.
+    void assertPostSendDropKept() throws Exception {
+        String previous = System.getProperty(PROTOCOL_HANDLERS);
+        System.setProperty(PROTOCOL_HANDLERS, com.iterable.iterableapi.testprotocol.failing.Handler.PACKAGES);
+        try {
+            IterableApi.overrideURLEndpointPath("failing://dropped/");
+            send();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PROTOCOL_HANDLERS);
+            } else {
+                System.setProperty(PROTOCOL_HANDLERS, previous);
+            }
+            IterableApi.overrideURLEndpointPath(server.url("").toString());
+        }
+
+        assertEquals(0, lastResponse().responseCode);
+        assertTrue("drop not reported as after the send", lastResponse().networkError);
+        assertKeptOn60SecondCadence();
     }
 
     @Test
@@ -253,7 +275,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertKeptOn60SecondCadence(minus1Response(), -1);
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302), 302);
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(600), 600);
-        assertKeptOn60SecondCadence(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), 0);
+        assertPostSendDropKept();
 
         List<ShadowLog.LogItem> warnings = warnings();
         assertEquals(1, warnings.size());
@@ -292,12 +314,20 @@ public class OfflineRetryGateTest extends BaseTest {
     @Test
     public void gateOn_noBurstKeep_warningLeavesOutBodyAndToken() throws Exception {
         enableGate();
+        task = newTask(new JSONObject().put("field", "secret-request-data"));
+        ReflectionHelpers.setField(IterableApi.getInstance(), "_authToken", "secret-auth-token");
         assertKeptOn60SecondCadence(new MockResponse().setResponseCode(302).setBody("secret-body"), 302);
 
+        RecordedRequest sent = server.takeRequest();
+        assertTrue("request sent without the token", sent.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION).contains("secret-auth-token"));
+        assertTrue("request sent without the data", sent.getBody().readUtf8().contains("secret-request-data"));
         List<ShadowLog.LogItem> warnings = warnings();
         assertEquals(1, warnings.size());
-        assertFalse(warnings.get(0).msg.contains("secret-body"));
-        assertFalse(warnings.get(0).msg.contains("Received non-200"));
+        String message = warnings.get(0).msg;
+        assertFalse("warning has the request data: " + message, message.contains("secret-request-data"));
+        assertFalse("warning has the auth token: " + message, message.contains("secret-auth-token"));
+        assertFalse("warning has the response body: " + message, message.contains("secret-body"));
+        assertFalse("warning has the response message: " + message, message.contains("Received non-200"));
     }
 
     @Test
@@ -355,6 +385,54 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
+    public void gateOn_burstRetryFiringPastTheDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+        enableGate();
+        assertBurstRetryFiringAtElapsedMillis(60_000, true);
+        task = newTask();
+        assertBurstRetryFiringAtElapsedMillis(60_001, false);
+        verify(storage, never()).deleteTask(anyString());
+    }
+
+    // The handler delay runs on uptime, which stops in deep sleep, so the burst clock jumps ahead before it fires.
+    void assertBurstRetryFiringAtElapsedMillis(long elapsedMillis, boolean sent) throws Exception {
+        enqueue(503, 3);
+        send();
+        int sentBefore = server.getRequestCount();
+        clockSkewMillis += elapsedMillis - 2_000;
+        advance(2_000);
+        if (sent) {
+            assertEquals(sentBefore + 1, server.getRequestCount());
+            return;
+        }
+        assertEquals("no burst send past the deadline", sentBefore, server.getRequestCount());
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        List<String> warnings = new ArrayList<>();
+        for (ShadowLog.LogItem item : warnings()) {
+            if (item.msg.contains(task.id)) {
+                warnings.add(item.msg);
+            }
+        }
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0), warnings.get(0).contains("retry burst exhausted, retrying every 60 s"));
+    }
+
+    @Test
+    public void gateOn_runNowPastTheBurstDeadlineIsNotSentAndMovesToThe60SecondCadence() throws Exception {
+        enableGate();
+        enqueue(503, 3);
+        send();
+        advance(1_000);
+        clockSkewMillis += 60_000;
+        send();
+        assertEquals("no burst send past the deadline", 1, server.getRequestCount());
+        assertNextSendAfter(60_000);
+        assertNextSendAfter(60_000);
+        assertEquals(1, warnings().size());
+        verify(storage, never()).deleteTask(anyString());
+    }
+
+    @Test
     public void gateOn_429_refundsTheAttemptAndKeepsTheBurstGoing() throws Exception {
         enableGate(3);
         server.enqueue(new MockResponse().setResponseCode(503));
@@ -381,18 +459,6 @@ public class OfflineRetryGateTest extends BaseTest {
         assertEquals(3, responses.size());
         assertBurstSends(1);
         assertNextSendAfter(60_000);
-    }
-
-    @Test
-    public void gateOn_noBurstSendBeforeTheBurstDoesntUseTheBurst() throws Exception {
-        enableGate(5);
-        server.enqueue(new MockResponse().setResponseCode(302));
-        enqueue(503, 6);
-        send();
-        assertNextSendAfter(60_000);
-        assertBurstSends(4);
-        assertNextSendAfter(60_000);
-        assertEquals(1, warnings().size());
     }
 
     @Test
@@ -495,6 +561,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertNextSendAfter(60_000);
         assertBurstSends(4);
         assertNextSendAfter(60_000);
+        assertEquals("one warning per task across the 302 keep and the burst exhaustion", 1, warnings().size());
     }
 
     @Test
@@ -783,7 +850,7 @@ public class OfflineRetryGateTest extends BaseTest {
 
     List<IterableResponseObject.Failure> recordStoredFailures() {
         List<IterableResponseObject.Failure> failures = new ArrayList<>();
-        TaskScheduler.failureCallbackMap.put(task.id, new IterableHelper.FailureHandler() {
+        TaskScheduler.failureCallbackMap.put(task.id, new IterableHelper.FailureResultHandler() {
             @Override
             public void onFailure(String reason, JSONObject data) {
                 throw new AssertionError("legacy method called for " + reason);
@@ -928,8 +995,12 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     static IterableTask newTask() throws Exception {
+        return newTask(new JSONObject());
+    }
+
+    static IterableTask newTask(JSONObject data) throws Exception {
         IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK,
-                new JSONObject(), IterableApiRequest.POST, null, null, null);
+                data, IterableApiRequest.POST, null, null, null);
         return new IterableTask(IterableConstants.ENDPOINT_TRACK, IterableTaskType.API, request.toJSONObject().toString());
     }
 

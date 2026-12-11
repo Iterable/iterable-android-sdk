@@ -15,6 +15,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(TestRunner.class)
 public class IterableResponseObjectTest {
@@ -28,7 +29,7 @@ public class IterableResponseObjectTest {
         IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
                 IterableApiResponse.failure(500, null, json, reason), false, true);
 
-        handler.onFailureResult(failure);
+        IterableFailureDelivery.deliver(handler, failure);
 
         assertEquals(1, reasons.size());
         assertSame(reason, reasons.get(0));
@@ -37,7 +38,7 @@ public class IterableResponseObjectTest {
     }
 
     @Test
-    public void twoArgLambdaReceivesTheLegacyArgumentsThroughTheTypedMethod() throws Exception {
+    public void twoArgLambdaReceivesTheLegacyArguments() throws Exception {
         assertForwarded((reason, data) -> {
             reasons.add(reason);
             payloads.add(data);
@@ -45,7 +46,7 @@ public class IterableResponseObjectTest {
     }
 
     @Test
-    public void twoArgAnonymousClassReceivesTheLegacyArgumentsThroughTheTypedMethod() throws Exception {
+    public void twoArgAnonymousClassReceivesTheLegacyArguments() throws Exception {
         assertForwarded(new IterableHelper.FailureHandler() {
             @Override
             public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
@@ -62,7 +63,7 @@ public class IterableResponseObjectTest {
             payloads.add(data);
         };
 
-        handler.onFailureResult(IterableNetworkRetryClassifier.toFailure(IterableApiResponse.networkFailure(null, "timeout"), true, false));
+        IterableFailureDelivery.deliver(handler, IterableNetworkRetryClassifier.toFailure(IterableApiResponse.networkFailure(null, "timeout"), true, false));
 
         assertEquals(1, reasons.size());
         assertSame("timeout", reasons.get(0));
@@ -78,10 +79,57 @@ public class IterableResponseObjectTest {
         IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
                 IterableApiResponse.networkFailure(null, null), false, false);
 
-        handler.onFailureResult(failure);
+        IterableFailureDelivery.deliver(handler, failure);
 
         assertNull(failure.getReason());
         assertEquals(1, reasons.size());
         assertNull(reasons.get(0));
+    }
+
+    @Test
+    public void failureResultHandlerGetsOnlyTheTypedFailure() {
+        List<IterableResponseObject.Failure> typed = new ArrayList<>();
+        IterableResponseObject.Failure failure = IterableNetworkRetryClassifier.toFailure(
+                IterableApiResponse.failure(500, null, null, "Internal Server Error"), false, true);
+
+        IterableFailureDelivery.deliver(new IterableHelper.FailureResultHandler() {
+            @Override
+            public void onFailureResult(@NonNull IterableResponseObject.Failure f) {
+                typed.add(f);
+            }
+
+            @Override
+            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+                reasons.add(reason);
+            }
+        }, failure);
+
+        assertEquals(1, typed.size());
+        assertSame(failure, typed.get(0));
+        assertTrue(reasons.isEmpty());
+    }
+
+    @Test
+    public void legacyCallOnFailureResultHandlerIsPassedOnAsSdkTerminalFailure() throws Exception {
+        List<IterableResponseObject.Failure> typed = new ArrayList<>();
+        IterableHelper.FailureResultHandler handler = typed::add;
+        JSONObject data = new JSONObject().put("msg", "merge failed");
+
+        handler.onFailure("merge failed", data);
+
+        assertEquals(1, typed.size());
+        IterableResponseObject.TerminalFailure failure = (IterableResponseObject.TerminalFailure) typed.get(0);
+        assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+        assertNull(failure.getHttpStatusCode());
+        assertNull(failure.getIterableCode());
+        assertEquals("merge failed", failure.getReason());
+        assertSame(data, failure.getResponseJson());
+        assertEquals(false, failure.isRetriesExhausted());
+    }
+
+    @Test
+    public void nullHandlerIsIgnored() {
+        IterableFailureDelivery.deliver(null, IterableNetworkRetryClassifier.toFailure(
+                IterableApiResponse.networkFailure(null, "timeout"), true, false));
     }
 }

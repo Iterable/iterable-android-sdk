@@ -74,7 +74,7 @@ public class IterableApiRequestTest {
         String resourcePath = "iterable.com/api/testmethod";
         JSONObject data = new JSONObject();
         data.put("SOME_DATA", "somedata");
-        String requestType = "api";
+        String requestType = IterableApiRequest.POST;
         String authToken = "authToken123##";
 
         IterableHelper.SuccessHandler successHandler = new IterableHelper.SuccessHandler() {

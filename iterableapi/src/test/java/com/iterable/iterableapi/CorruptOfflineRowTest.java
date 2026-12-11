@@ -12,9 +12,12 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -102,6 +105,37 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     @Test
+    public void testUnreadableRowContentsAreNotLogged() throws Exception {
+        ShadowLog.clear();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        PrintStream originalErr = System.err;
+        System.setErr(new PrintStream(err, true));
+        try {
+            assertCorruptRowDroppedAndValidTaskSent(
+                    "{\"apiKey\":\"secret-api-key\",\"authToken\":\"secret-jwt\",\"data\":{", "API");
+        } finally {
+            System.setErr(originalErr);
+        }
+        StringBuilder logs = new StringBuilder(err.toString());
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            logs.append(item.msg).append(item.throwable);
+        }
+        assertFalse("stored row contents were logged: " + logs, logs.toString().contains("secret"));
+    }
+
+    @Test
+    public void testNumericRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":5,\"data\":{}}", "API");
+    }
+
+    @Test
+    public void testUnknownRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":\"PUT\",\"data\":{}}", "API");
+    }
+
+    @Test
     public void testUnknownTaskTypeRowIsDropped() throws Exception {
         assertCorruptRowDroppedAndValidTaskSent(validRequestData(), "PUSH");
     }
@@ -178,7 +212,7 @@ public class CorruptOfflineRowTest extends BaseTest {
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
         scheduler.scheduleTask(new IterableApiRequest(null, IterableConstants.ENDPOINT_TRACK_PUSH_OPEN,
-                new JSONObject(), "POST", null, null, null), successes::add, new IterableHelper.FailureHandler() {
+                new JSONObject(), "POST", null, null, null), successes::add, new IterableHelper.FailureResultHandler() {
                     @Override
                     public void onFailure(String reason, JSONObject data) {
                         throw new AssertionError("legacy method called");
@@ -209,8 +243,12 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     private void assertCorruptRowDroppedAndValidTaskSent(String corruptData, String corruptType) throws Exception {
+        List<String> failures = new ArrayList<>();
+        List<JSONObject> successes = new ArrayList<>();
         insertRow("corrupt", 1000L, corruptData, corruptType);
         insertRow("valid", 2000L, validRequestData(), "API");
+        TaskScheduler.successCallbackMap.put("corrupt", successes::add);
+        TaskScheduler.failureCallbackMap.put("corrupt", (reason, data) -> failures.add(reason));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
@@ -218,6 +256,12 @@ public class CorruptOfflineRowTest extends BaseTest {
         drainLoopers();
 
         assertNoThreadErrors();
+        assertEquals("failure callback of dropped row (type=" + corruptType + ") not called", 1, failures.size());
+        assertTrue("dropped row (type=" + corruptType + ") reported success", successes.isEmpty());
+        assertFalse("failure callback of dropped row still registered",
+                TaskScheduler.failureCallbackMap.containsKey("corrupt"));
+        assertFalse("success callback of dropped row still registered",
+                TaskScheduler.successCallbackMap.containsKey("corrupt"));
         assertFalse("corrupt row left at head of queue", rowExists("corrupt"));
         assertFalse("valid task not processed", rowExists("valid"));
         assertEquals("valid task behind corrupt row not sent", 1, server.getRequestCount());

@@ -1043,7 +1043,7 @@ public class IterableApiTest extends BaseTest {
         assertTrue(retried.getRequestUrl().toString().contains("/" + IterableConstants.ENDPOINT_UPDATE_EMAIL));
         shadowOf(getMainLooper()).idle();
 
-        verify(failure, times(1)).onFailureResult(any(IterableResponseObject.Failure.class));
+        verify(failure, times(1)).onFailure(any(), any());
         verify(success, never()).onSuccess(any());
     }
 
@@ -1534,7 +1534,7 @@ public class IterableApiTest extends BaseTest {
 
     //region Typed failures for setEmail/setUserId and local failures
 
-    private static class TypedRecorder implements IterableHelper.FailureHandler {
+    private static class TypedRecorder implements IterableHelper.FailureResultHandler {
         final List<IterableResponseObject.Failure> typed = new ArrayList<>();
         final List<String> legacy = new ArrayList<>();
         final List<Thread> threads = new ArrayList<>();

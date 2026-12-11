@@ -5,7 +5,7 @@ import androidx.annotation.Nullable;
 
 import org.json.JSONObject;
 
-final class SetUserFailureHandler implements IterableHelper.FailureHandler {
+final class SetUserFailureHandler implements IterableHelper.FailureResultHandler {
     private final Runnable beforeDelivery;
     @Nullable
     private final IterableHelper.FailureHandler userHandler;
@@ -25,7 +25,7 @@ final class SetUserFailureHandler implements IterableHelper.FailureHandler {
 
     @Override
     public void onFailureResult(@NonNull IterableResponseObject.Failure failure) {
-        deliver(() -> userHandler.onFailureResult(failure));
+        deliver(() -> IterableFailureDelivery.deliver(userHandler, failure));
     }
 
     private void deliver(Runnable callUserHandler) {

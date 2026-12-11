@@ -91,7 +91,7 @@ class IterableNetworkRetryClassifier {
         return Outcome.TERMINAL;
     }
 
-    // A JWT 401 is always retriable: the SDK re-sends it after a token refresh, or keeps the stored task paused.
+    // A JWT 401 is always reported as retriable since the SDK may refresh the token and re-send, though that isn't guaranteed.
     @NonNull
     static IterableResponseObject.Failure toFailure(@NonNull IterableApiResponse response, boolean willRetry, boolean retriesExhausted) {
         IterableResponseObject.Category category = categoryOf(response);

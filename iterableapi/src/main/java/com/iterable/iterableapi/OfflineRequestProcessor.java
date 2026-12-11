@@ -195,8 +195,7 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         failureCallbackMap.remove(taskId);
         if (response == null) {
             if (onFailure != null) {
-                onFailure.onFailureResult(new IterableResponseObject.TerminalFailure("Offline task could not be processed",
-                        null, null, null, IterableResponseObject.Category.SDK, false));
+                IterableFailureDelivery.deliver(onFailure, IterableResponseObject.localFailure("Offline task could not be processed"));
             }
         } else if (response.success) {
             if (onSuccess != null) {
@@ -204,7 +203,7 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
             }
         } else {
             if (onFailure != null) {
-                onFailure.onFailureResult(storedTaskFailure(result, response));
+                IterableFailureDelivery.deliver(onFailure, storedTaskFailure(result, response));
             }
         }
     }

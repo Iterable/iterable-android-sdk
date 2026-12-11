@@ -28,18 +28,25 @@ public class IterableHelper {
     }
 
     public interface FailureHandler {
-        /**
-         * Called with the failure reason and response JSON. Remains supported; override {@link #onFailureResult} to
-         * receive typed failures.
-         */
         void onFailure(@NonNull String reason, @Nullable JSONObject data);
+    }
+
+    /**
+     * A {@link FailureHandler} that receives typed failures. Pass it anywhere a {@code FailureHandler} is accepted.
+     * The SDK then calls {@link #onFailureResult} instead of {@link #onFailure(String, JSONObject)}, exactly once
+     * per failure.
+     */
+    public interface FailureResultHandler extends FailureHandler {
+        void onFailureResult(@NonNull IterableResponseObject.Failure failure);
 
         /**
-         * Called with the typed failure. By default it calls {@link #onFailure(String, JSONObject)} with the
-         * failure's reason and response JSON, so override it only to tell retriable and terminal failures apart.
+         * Used only where the SDK has no typed details. Passes the failure on to {@link #onFailureResult} as a
+         * {@link IterableResponseObject.TerminalFailure} with the {@code SDK} category and no HTTP status code.
          */
-        default void onFailureResult(@NonNull IterableResponseObject.Failure failure) {
-            onFailure(failure.getReason(), failure.getResponseJson());
+        @Override
+        default void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+            onFailureResult(new IterableResponseObject.TerminalFailure(reason, null, data, null,
+                    IterableResponseObject.Category.SDK, false));
         }
     }
 
