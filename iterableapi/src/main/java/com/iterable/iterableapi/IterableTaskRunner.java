@@ -204,6 +204,13 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
+        if (!taskStorage.isCreatedInThisProcess(task.id) && isQueuedForAnotherUser(task)) {
+            IterableLogger.w(TAG, "Deleting stored task " + task.id + " without sending it: it was queued for a different user in an earlier app session");
+            taskStorage.deleteTask(task.id);
+            runNow();
+            return;
+        }
+
         try {
             // Use the current live auth token instead of the stale one stored in the DB.
             // The token in the DB was captured at queue time and may have since expired.
@@ -267,6 +274,35 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             runNow();
         }
         finishDisposeIfNeeded();
+    }
+
+    // Sending would get a 401 that keeps this row at the head of the queue. Matches the server's
+    // check: email ignoring case and spaces, userId exact; the other identifier kind is left to it.
+    private boolean isQueuedForAnotherUser(IterableTask task) {
+        IterableApi api = IterableApi.getInstance();
+        if (api.config.authHandler == null) {
+            return false;
+        }
+        try {
+            JSONObject data = new JSONObject(task.data).getJSONObject("data");
+            JSONObject user = data.optJSONObject(IterableConstants.KEY_USER);
+            JSONObject identity = user != null ? user : data;
+            String email = api.getEmail();
+            if (email != null) {
+                return !identity.isNull(IterableConstants.KEY_EMAIL)
+                        && !identity.getString(IterableConstants.KEY_EMAIL).trim().equalsIgnoreCase(email.trim());
+            }
+            String userId = api.getUserId();
+            // With only the unknown id restored, a row may still belong to the known user whose token was loaded.
+            if (identity.isNull(IterableConstants.KEY_USER_ID) || userId == null) {
+                return false;
+            }
+            String unknownUserId = api._userIdUnknown;
+            String rowUserId = identity.getString(IterableConstants.KEY_USER_ID);
+            return !rowUserId.equals(userId) && !rowUserId.equals(unknownUserId);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     JSONObject getTaskDataWithDate(IterableTask task) {
