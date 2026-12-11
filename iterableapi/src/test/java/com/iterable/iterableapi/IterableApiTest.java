@@ -26,7 +26,10 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -1603,7 +1606,6 @@ public class IterableApiTest extends BaseTest {
                 .getBoolean(IterableConstants.SHARED_PREFS_CONSENT_LOGGED, false);
     }
 
-
     @Test
     public void testSetEmailAndSetUserIdPushRegistrationFailureIsTyped() throws Exception {
         for (boolean useEmail : new boolean[]{true, false}) {
@@ -1624,40 +1626,68 @@ public class IterableApiTest extends BaseTest {
 
     @Test
     public void testPushRegistrationFailureAfterLoginLogsVisitorConsent() throws Exception {
-        for (boolean withHandler : new boolean[]{true, false}) {
-            reInitIterableApi();
-            server.setDispatcher(new Dispatcher() {
-                @Override
-                public MockResponse dispatch(RecordedRequest request) {
-                    if (request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN)) {
-                        return new MockResponse().setResponseCode(400).setBody(BAD_PARAMS);
+        SharedPreferences prefs = getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE);
+        Map<String, ?> saved = new HashMap<>(prefs.getAll());
+        try {
+            for (boolean withHandler : new boolean[]{true, false}) {
+                reInitIterableApi();
+                server.setDispatcher(new Dispatcher() {
+                    @Override
+                    public MockResponse dispatch(RecordedRequest request) {
+                        if (request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN)) {
+                            return new MockResponse().setResponseCode(400).setBody(BAD_PARAMS);
+                        }
+                        return new MockResponse().setResponseCode(200).setBody("{}");
                     }
-                    return new MockResponse().setResponseCode(200).setBody("{}");
+                });
+                prefs.edit().clear().commit();
+                IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                        .setPushIntegrationName("pushIntegration").setAutoPushRegistration(false)
+                        .setEnableUnknownUserActivation(true)
+                        .setIdentityResolution(new IterableIdentityResolution(true, true)).build());
+                IterableApi.getInstance().setVisitorUsageTracked(true);
+                TypedRecorder recorder = new TypedRecorder();
+                IterableApi.getInstance().setEmail("test@email.com", null, withHandler ? recorder : null);
+                shadowOf(getMainLooper()).idle();
+                assertFalse(consentLogged());
+                IterableApi.getInstance().registerDeviceToken("token");
+                RecordedRequest request;
+                do {
+                    request = server.takeRequest(1, TimeUnit.SECONDS);
+                    assertNotNull(request);
+                } while (!request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
+                awaitPushExecutor();
+                shadowOf(getMainLooper()).idle();
+                assertTrue("consent logged, handler=" + withHandler, consentLogged());
+                if (withHandler) {
+                    recorder.single();
                 }
-            });
-            getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit();
-            IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
-                    .setPushIntegrationName("pushIntegration").setAutoPushRegistration(false)
-                    .setEnableUnknownUserActivation(true)
-                    .setIdentityResolution(new IterableIdentityResolution(true, true)).build());
-            IterableApi.getInstance().setVisitorUsageTracked(true);
-            TypedRecorder recorder = new TypedRecorder();
-            IterableApi.getInstance().setEmail("test@email.com", null, withHandler ? recorder : null);
-            shadowOf(getMainLooper()).idle();
-            assertFalse(consentLogged());
-            IterableApi.getInstance().registerDeviceToken("token");
-            RecordedRequest request;
-            do {
-                request = server.takeRequest(1, TimeUnit.SECONDS);
-                assertNotNull(request);
-            } while (!request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
-            awaitPushExecutor();
-            shadowOf(getMainLooper()).idle();
-            assertTrue("consent logged, handler=" + withHandler, consentLogged());
-            if (withHandler) {
-                recorder.single();
+            }
+        } finally {
+            restorePrefs(prefs, saved);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restorePrefs(SharedPreferences prefs, Map<String, ?> saved) {
+        SharedPreferences.Editor editor = prefs.edit().clear();
+        for (Map.Entry<String, ?> entry : saved.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Boolean) {
+                editor.putBoolean(entry.getKey(), (Boolean) value);
+            } else if (value instanceof Integer) {
+                editor.putInt(entry.getKey(), (Integer) value);
+            } else if (value instanceof Long) {
+                editor.putLong(entry.getKey(), (Long) value);
+            } else if (value instanceof Float) {
+                editor.putFloat(entry.getKey(), (Float) value);
+            } else if (value instanceof String) {
+                editor.putString(entry.getKey(), (String) value);
+            } else if (value instanceof Set) {
+                editor.putStringSet(entry.getKey(), (Set<String>) value);
             }
         }
+        editor.commit();
     }
 
     @Test
