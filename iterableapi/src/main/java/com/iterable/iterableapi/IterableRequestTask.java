@@ -702,7 +702,11 @@ class IterableApiRequest {
         try {
             String apikey = jsonData.getString("apiKey");
             String resourcePath = jsonData.getString("resourcePath");
-            String requestType = jsonData.getString("requestType");
+            Object requestType = jsonData.get("requestType");
+            if (!GET.equals(requestType) && !POST.equals(requestType)) {
+                IterableLogger.e(TAG, "Invalid request type in stored Iterable request");
+                return null;
+            }
             String authToken;
             if (authTokenOverride != null) {
                 authToken = authTokenOverride;
@@ -712,7 +716,7 @@ class IterableApiRequest {
                 authToken = "";
             }
             JSONObject json = jsonData.getJSONObject("data");
-            return new IterableApiRequest(apikey, resourcePath, json, requestType, authToken, onSuccess, onFailure);
+            return new IterableApiRequest(apikey, resourcePath, json, (String) requestType, authToken, onSuccess, onFailure);
         } catch (JSONException e) {
             IterableLogger.e(TAG, "Failed to create Iterable request from JSON");
         }

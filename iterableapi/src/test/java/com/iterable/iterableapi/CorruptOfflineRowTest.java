@@ -12,9 +12,12 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -98,6 +101,37 @@ public class CorruptOfflineRowTest extends BaseTest {
     public void testRowMissingApiKeyFieldIsDropped() throws Exception {
         assertCorruptRowDroppedAndValidTaskSent(
                 "{\"resourcePath\":\"api/test\",\"requestType\":\"POST\",\"data\":{}}", "API");
+    }
+
+    @Test
+    public void testUnreadableRowContentsAreNotLogged() throws Exception {
+        ShadowLog.clear();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        PrintStream originalErr = System.err;
+        System.setErr(new PrintStream(err, true));
+        try {
+            assertCorruptRowDroppedAndValidTaskSent(
+                    "{\"apiKey\":\"secret-api-key\",\"authToken\":\"secret-jwt\",\"data\":{", "API");
+        } finally {
+            System.setErr(originalErr);
+        }
+        StringBuilder logs = new StringBuilder(err.toString());
+        for (ShadowLog.LogItem item : ShadowLog.getLogs()) {
+            logs.append(item.msg).append(item.throwable);
+        }
+        assertFalse("stored row contents were logged: " + logs, logs.toString().contains("secret"));
+    }
+
+    @Test
+    public void testNumericRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":5,\"data\":{}}", "API");
+    }
+
+    @Test
+    public void testUnknownRequestTypeRowIsDropped() throws Exception {
+        assertCorruptRowDroppedAndValidTaskSent(
+                "{\"apiKey\":\"k\",\"resourcePath\":\"api/test\",\"requestType\":\"PUT\",\"data\":{}}", "API");
     }
 
     @Test
