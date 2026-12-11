@@ -209,7 +209,7 @@ class IterableRequestTaskFailureTest {
             requests = 2, iterableCode = "InvalidJwtPayload", responses = listOf(jwt401, ok))
     )
 
-    private class TypedHandler : IterableHelper.FailureHandler {
+    private class TypedHandler : IterableHelper.FailureResultHandler {
         val failures = mutableListOf<IterableResponseObject.Failure>()
         val threads = mutableListOf<Thread>()
         var legacyCalls = 0
