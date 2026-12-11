@@ -438,6 +438,36 @@ public class IterableApiMergeUserEmailTests extends BaseTest {
     }
 
     @Test
+    public void testFailedMergeGivesFailureResultHandlerOneSdkTerminalFailure() throws Exception {
+        while (server.takeRequest(1, TimeUnit.SECONDS) != null) { }
+        addResponse(IterableConstants.ENDPOINT_TRACK_UNKNOWN_SESSION);
+        addResponse(IterableConstants.ENDPOINT_TRACK_PURCHASE);
+        addResponse(IterableConstants.ENDPOINT_GET_INAPP_MESSAGES);
+        triggerTrackPurchaseEvent("test", "keyboard", 4.67, 3);
+        shadowOf(getMainLooper()).idle();
+        while (server.takeRequest(1, TimeUnit.SECONDS) != null) { }
+
+        dispatcher.enqueueResponse("/" + IterableConstants.ENDPOINT_MERGE_USER,
+                new MockResponse().setResponseCode(400).setBody("{\"msg\":\"Merge failed\"}"));
+        List<IterableResponseObject.Failure> failures = new ArrayList<>();
+        IterableHelper.FailureResultHandler handler = failures::add;
+        IterableApi.getInstance().setUserId("testUser2", null, handler);
+        shadowOf(getMainLooper()).idle();
+
+        RecordedRequest mergeRequest = takeRequestWithPath(IterableConstants.ENDPOINT_MERGE_USER);
+        assertNotNull(mergeRequest);
+        assertEquals("/" + IterableConstants.ENDPOINT_MERGE_USER, mergeRequest.getPath());
+        shadowOf(getMainLooper()).idle();
+        assertEquals(failures.toString(), 1, failures.size());
+        IterableResponseObject.Failure failure = failures.get(0);
+        assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
+        assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+        assertEquals("Merge failed", failure.getReason());
+        assertNull(failure.getHttpStatusCode());
+        assertNull(failure.getResponseJson());
+    }
+
+    @Test
     public void testCriteriaMetUserIdMergeTrue() throws Exception {
         // clear any pending requests
         while (server.takeRequest(1, TimeUnit.SECONDS) != null) { }
