@@ -33,7 +33,8 @@ public abstract class IterableResponseObject {
     }
 
     /**
-     * A failed request. It is either a {@link RetriableFailure} or a {@link TerminalFailure}.
+     * A failed request, as passed to {@link IterableHelper.FailureResultHandler#onFailureResult}. It is either a
+     * {@link RetriableFailure} or a {@link TerminalFailure}.
      */
     public abstract static class Failure extends IterableResponseObject {
         @Nullable
