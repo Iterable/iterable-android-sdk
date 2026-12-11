@@ -29,8 +29,8 @@ public class IterableApi {
 
     private static final String TAG = "IterableApi";
     Context _applicationContext; // Package-private for background initializer access
-    IterableConfig config;
-    String _apiKey; // Package-private for background initializer access
+    volatile IterableConfig config;
+    volatile String _apiKey; // Package-private for background initializer access
     private String _email;
     private String _userId;
     String _userIdUnknown;
@@ -457,7 +457,7 @@ public class IterableApi {
             }
             return;
         }
-
+        IterablePushNotificationUtil.sendHeldPushOpens();
         if (config.autoPushRegistration) {
             registerForPush();
         } else if (_setUserSuccessCallbackHandler != null) {
@@ -513,7 +513,7 @@ public class IterableApi {
         }
     }
 
-    private boolean isInitialized() {
+    boolean isInitialized() {
         return _apiKey != null && (_email != null || _userId != null);
     }
 
@@ -814,6 +814,7 @@ public class IterableApi {
         sharedInstance.retrieveEmailAndUserId();
         // Requests from the pending push action below read the saved autoRetry when they are built.
         sharedInstance.remoteRetryConfig.loadSaved(context);
+        loadLastSavedConfiguration(context);
 
         // Process a pending push action before registering lifecycle callbacks so attribution
         // is set before the first onForeground(), which otherwise registers for push twice.
@@ -844,7 +845,6 @@ public class IterableApi {
             );
         }
 
-        loadLastSavedConfiguration(context);
         IterablePushNotificationUtil.processPendingAction(context);
 
         if (!sharedInstance.checkSDKInitialization()
