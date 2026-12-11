@@ -26,11 +26,16 @@ import org.robolectric.util.ReflectionHelpers;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -1528,6 +1533,228 @@ public class IterableApiTest extends BaseTest {
         RecordedRequest registerRequest = server.takeRequest(1, TimeUnit.SECONDS);
         assertNotNull("Should have made registerDeviceToken request", registerRequest);
         assertTrue("Should be registerDeviceToken endpoint", registerRequest.getPath().contains("registerDeviceToken"));
+    }
+
+    //endregion
+
+    //region Typed failures for setEmail/setUserId and local failures
+
+    private static class TypedRecorder implements IterableHelper.FailureResultHandler {
+        final List<IterableResponseObject.Failure> typed = new ArrayList<>();
+        final List<String> legacy = new ArrayList<>();
+        final List<Thread> threads = new ArrayList<>();
+
+        @Override
+        public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+            legacy.add(reason);
+        }
+
+        @Override
+        public void onFailureResult(@NonNull IterableResponseObject.Failure failure) {
+            typed.add(failure);
+            threads.add(Thread.currentThread());
+        }
+
+        IterableResponseObject.Failure single() {
+            assertTrue("legacy method called: " + legacy, legacy.isEmpty());
+            assertEquals(typed.toString(), 1, typed.size());
+            return typed.get(0);
+        }
+
+        void assertSingleLocalFailure(String reason) {
+            IterableResponseObject.Failure failure = single();
+            assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
+            assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+            assertEquals(reason, failure.getReason());
+            assertNull(failure.getHttpStatusCode());
+            assertNull(failure.getResponseJson());
+            assertFalse(((IterableResponseObject.TerminalFailure) failure).isRetriesExhausted());
+        }
+    }
+
+    private static final String BAD_PARAMS = "{\"msg\":\"Bad params\",\"code\":\"BadParams\"}";
+
+    private void failPushRegistrationAfterLogin(boolean useEmail, IterableHelper.FailureHandler handler) throws Exception {
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setPushIntegrationName("pushIntegration").setAutoPushRegistration(true).build());
+        shadowOf(getMainLooper()).idle();
+        if (useEmail) {
+            IterableApi.getInstance().setEmail("test@email.com", null, handler);
+        } else {
+            IterableApi.getInstance().setUserId("userId", null, handler);
+        }
+        failPushRegistration("token");
+    }
+
+    private void failPushRegistration(String deviceToken) throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(400).setBody(BAD_PARAMS));
+        IterableApi.getInstance().registerDeviceToken(deviceToken);
+        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+        assertTrue(request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
+        awaitPushExecutor();
+        shadowOf(getMainLooper()).idle();
+    }
+
+    private static void awaitPushExecutor() throws InterruptedException {
+        CountDownLatch drained = new CountDownLatch(1);
+        IterableExecutors.push().execute(drained::countDown);
+        assertTrue(drained.await(1, TimeUnit.SECONDS));
+    }
+
+    private boolean consentLogged() {
+        return getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE)
+                .getBoolean(IterableConstants.SHARED_PREFS_CONSENT_LOGGED, false);
+    }
+
+    @Test
+    public void testSetEmailAndSetUserIdPushRegistrationFailureIsTyped() throws Exception {
+        for (boolean useEmail : new boolean[]{true, false}) {
+            reInitIterableApi();
+            TypedRecorder recorder = new TypedRecorder();
+            failPushRegistrationAfterLogin(useEmail, recorder);
+            IterableResponseObject.Failure failure = recorder.single();
+            assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
+            assertEquals(IterableResponseObject.Category.CLIENT_ERROR, failure.getCategory());
+            assertEquals(Integer.valueOf(400), failure.getHttpStatusCode());
+            assertEquals("Bad params", failure.getReason());
+            assertEquals(getMainLooper().getThread(), recorder.threads.get(0));
+
+            failPushRegistration("token2");
+            assertEquals(recorder.typed.toString(), 1, recorder.typed.size());
+        }
+    }
+
+    @Test
+    public void testPushRegistrationFailureAfterLoginLogsVisitorConsent() throws Exception {
+        SharedPreferences prefs = getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE);
+        Map<String, ?> saved = new HashMap<>(prefs.getAll());
+        try {
+            for (boolean withHandler : new boolean[]{true, false}) {
+                reInitIterableApi();
+                server.setDispatcher(new Dispatcher() {
+                    @Override
+                    public MockResponse dispatch(RecordedRequest request) {
+                        if (request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN)) {
+                            return new MockResponse().setResponseCode(400).setBody(BAD_PARAMS);
+                        }
+                        return new MockResponse().setResponseCode(200).setBody("{}");
+                    }
+                });
+                prefs.edit().clear().commit();
+                IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                        .setPushIntegrationName("pushIntegration").setAutoPushRegistration(false)
+                        .setEnableUnknownUserActivation(true)
+                        .setIdentityResolution(new IterableIdentityResolution(true, true)).build());
+                IterableApi.getInstance().setVisitorUsageTracked(true);
+                TypedRecorder recorder = new TypedRecorder();
+                IterableApi.getInstance().setEmail("test@email.com", null, withHandler ? recorder : null);
+                shadowOf(getMainLooper()).idle();
+                assertFalse(consentLogged());
+                IterableApi.getInstance().registerDeviceToken("token");
+                RecordedRequest request;
+                do {
+                    request = server.takeRequest(1, TimeUnit.SECONDS);
+                    assertNotNull(request);
+                } while (!request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
+                awaitPushExecutor();
+                shadowOf(getMainLooper()).idle();
+                assertTrue("consent logged, handler=" + withHandler, consentLogged());
+                if (withHandler) {
+                    recorder.single();
+                }
+            }
+        } finally {
+            restorePrefs(prefs, saved);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restorePrefs(SharedPreferences prefs, Map<String, ?> saved) {
+        SharedPreferences.Editor editor = prefs.edit().clear();
+        for (Map.Entry<String, ?> entry : saved.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Boolean) {
+                editor.putBoolean(entry.getKey(), (Boolean) value);
+            } else if (value instanceof Integer) {
+                editor.putInt(entry.getKey(), (Integer) value);
+            } else if (value instanceof Long) {
+                editor.putLong(entry.getKey(), (Long) value);
+            } else if (value instanceof Float) {
+                editor.putFloat(entry.getKey(), (Float) value);
+            } else if (value instanceof String) {
+                editor.putString(entry.getKey(), (String) value);
+            } else if (value instanceof Set) {
+                editor.putStringSet(entry.getKey(), (Set<String>) value);
+            }
+        }
+        editor.commit();
+    }
+
+    @Test
+    public void testSetEmailAndSetUserIdPushRegistrationFailureLegacyArgs() throws Exception {
+        for (boolean useEmail : new boolean[]{true, false}) {
+            reInitIterableApi();
+            List<String> reasons = new ArrayList<>();
+            List<String> bodies = new ArrayList<>();
+            List<Thread> threads = new ArrayList<>();
+            failPushRegistrationAfterLogin(useEmail, (reason, data) -> {
+                reasons.add(reason);
+                bodies.add(String.valueOf(data));
+                threads.add(Thread.currentThread());
+            });
+            assertEquals(1, reasons.size());
+            assertEquals("Bad params", reasons.get(0));
+            assertEquals("{\"msg\":\"Bad params\",\"code\":\"BadParams\",\"httpStatusCode\":400}", bodies.get(0));
+            assertEquals(getMainLooper().getThread(), threads.get(0));
+        }
+    }
+
+    @Test
+    public void testSetEmailWithJwtAndNoTokenDeliversTypedLocalFailure() throws Exception {
+        IterableAuthHandler authHandler = mock(IterableAuthHandler.class);
+        IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                .setAuthHandler(authHandler).setAutoPushRegistration(false).build());
+        TypedRecorder recorder = new TypedRecorder();
+        // A token at login keeps the auth handler from being asked, so no auth retry timer outlives the test.
+        IterableApi.getInstance().setEmail("test@email.com", "token", null, recorder);
+        IterableApi.getInstance().setAuthToken(null, true);
+        shadowOf(getMainLooper()).idle();
+        recorder.assertSingleLocalFailure("JWT authentication is enabled but no valid authToken is available");
+        verifyNoMoreInteractions(authHandler);
+        assertNull(IterableApi.getInstance().getAuthManager().scheduledRefreshTask);
+    }
+
+    @Test
+    public void testUpdateEmailBeforeLoginDeliversTypedLocalFailure() throws Exception {
+        IterableApi.initialize(getContext(), "apiKey");
+        TypedRecorder recorder = new TypedRecorder();
+        IterableApi.getInstance().updateEmail("new@email.com", null, recorder);
+        recorder.assertSingleLocalFailure("The Iterable SDK must be initialized with email or userId before calling updateEmail");
+
+        List<String> legacy = new ArrayList<>();
+        IterableApi.getInstance().updateEmail("new@email.com", null, (reason, data) -> legacy.add(reason + "|" + data));
+        assertEquals(1, legacy.size());
+        assertEquals("The Iterable SDK must be initialized with email or userId before calling updateEmail|null", legacy.get(0));
+    }
+
+    @Test
+    public void testInAppConsumeUnknownMessageDeliversTypedLocalFailure() throws Exception {
+        IterableApi.initialize(getContext(), "apiKey");
+        IterableApi.getInstance().setEmail("test@email.com");
+        TypedRecorder recorder = new TypedRecorder();
+        IterableApi.getInstance().inAppConsume("unknownMessageId", null, recorder);
+        recorder.assertSingleLocalFailure("inAppConsume: message is null");
+    }
+
+    @Test
+    public void testEmptyInAppManagerDeliversTypedLocalFailure() {
+        EmptyInAppManager manager = new EmptyInAppManager();
+        TypedRecorder setRead = new TypedRecorder();
+        manager.setRead(mock(IterableInAppMessage.class), true, null, setRead);
+        setRead.assertSingleLocalFailure("Iterable SDK is not initialized");
+        TypedRecorder remove = new TypedRecorder();
+        manager.removeMessage(mock(IterableInAppMessage.class), null, null, null, remove);
+        remove.assertSingleLocalFailure("Iterable SDK is not initialized");
     }
 
     //endregion

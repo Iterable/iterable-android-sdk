@@ -1,5 +1,6 @@
 package com.iterable.iterableapi;
 
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -73,7 +74,10 @@ public class OfflineRetryGateTest extends BaseTest {
             return null;
         }).when(storage).deleteTask(anyString());
         remoteRetryConfig = new IterableRemoteRetryConfig();
+        TaskScheduler.successCallbackMap.clear();
+        TaskScheduler.failureCallbackMap.clear();
         runner = newRunner();
+        new TaskScheduler(storage, runner, mock(IterableRequestDispatcher.class));
     }
 
     IterableTaskRunner newRunner() {
@@ -740,6 +744,169 @@ public class OfflineRetryGateTest extends BaseTest {
         send();
         assertNextSendAfter(60_000);
         assertEquals(0, warnings().size());
+    }
+
+    @Test
+    public void storedFailure_burstThen60SecondKeeps_deliverOneRetriableFailure() throws Exception {
+        enableGate();
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        enqueue(503, 8);
+        send();
+        assertBurstSends(4);
+        assertNextSendAfter(60_000);
+        assertOne(failures, IterableResponseObject.RetriableFailure.class, IterableResponseObject.Category.SERVER_ERROR, 503);
+    }
+
+    @Test
+    public void storedFailure_429HoldThenSuccess_deliversOneRetriableFailure() throws Exception {
+        enableGate();
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        server.enqueue(new MockResponse().setResponseCode(429));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        advance(60_000);
+        assertTrue(deleted.get());
+        assertOne(failures, IterableResponseObject.RetriableFailure.class, IterableResponseObject.Category.RATE_LIMITED, 429);
+    }
+
+    @Test
+    public void storedFailure_401Pause_isRetriableWithTheClassifierCategory() throws Exception {
+        for (boolean gate : new boolean[] {false, true}) {
+            assertPausedFailure(gate, new MockResponse().setResponseCode(401),
+                    IterableResponseObject.Category.CLIENT_ERROR);
+            assertPausedFailure(gate, jwt401(), IterableResponseObject.Category.AUTH);
+        }
+    }
+
+    @Test
+    public void storedFailure_jwt401DeletedWithoutAutoRetry_isRetriableAuth() throws Exception {
+        assertStoredFailure(jwt401(), IterableResponseObject.RetriableFailure.class,
+                IterableResponseObject.Category.AUTH, 401);
+        assertTrue(deleted.get());
+    }
+
+    void assertPausedFailure(boolean gate, MockResponse unauthorized, IterableResponseObject.Category category)
+            throws Exception {
+        deleted.set(false);
+        task = newTask();
+        remoteRetryConfig.setAutoRetryEnabled(true);
+        localPolicy = gate ? enabledPolicy() : IterableNetworkRetryPolicy.DEFAULT;
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        server.enqueue(unauthorized);
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        assertFalse(deleted.get());
+        runner.onAuthTokenReady();
+        idle();
+        assertTrue(deleted.get());
+        assertOne(failures, IterableResponseObject.RetriableFailure.class, category, 401);
+    }
+
+    static MockResponse jwt401() {
+        return new MockResponse().setResponseCode(401).setBody("{\"code\":\"InvalidJwtPayload\"}");
+    }
+
+    @Test
+    public void storedFailure_keptByTheRunner_isRetriableWithTheGateOnAndOff() throws Exception {
+        assertStoredFailure(new MockResponse().setResponseCode(503), IterableResponseObject.RetriableFailure.class,
+                IterableResponseObject.Category.SERVER_ERROR, 503);
+        assertStoredFailure(new MockResponse().setResponseCode(200), IterableResponseObject.RetriableFailure.class,
+                IterableResponseObject.Category.SDK, 200);
+        enableGate();
+        assertStoredFailure(minus1Response(), IterableResponseObject.RetriableFailure.class,
+                IterableResponseObject.Category.SDK, null);
+    }
+
+    @Test
+    public void storedFailure_deletedByTheRunner_isTerminalWithTheGateOnAndOff() throws Exception {
+        assertStoredFailure(new MockResponse().setResponseCode(400), IterableResponseObject.TerminalFailure.class,
+                IterableResponseObject.Category.CLIENT_ERROR, 400);
+        assertStoredFailure(new MockResponse().setResponseCode(401), IterableResponseObject.TerminalFailure.class,
+                IterableResponseObject.Category.CLIENT_ERROR, 401);
+        enableGate();
+        assertStoredFailure(new MockResponse().setResponseCode(200), IterableResponseObject.TerminalFailure.class,
+                IterableResponseObject.Category.SDK, 200);
+        assertStoredFailure(new MockResponse().setResponseCode(404), IterableResponseObject.TerminalFailure.class,
+                IterableResponseObject.Category.CLIENT_ERROR, 404);
+    }
+
+    @Test
+    public void storedFailure_keptThenDeleted_deliversOnlyTheFirstFailure() throws Exception {
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        server.enqueue(new MockResponse().setResponseCode(503));
+        send();
+        server.enqueue(new MockResponse().setResponseCode(400));
+        advance(60_000);
+        assertTrue(deleted.get());
+        assertOne(failures, IterableResponseObject.RetriableFailure.class, IterableResponseObject.Category.SERVER_ERROR, 503);
+    }
+
+    @Test
+    public void storedFailure_legacyHandlerGetsTheResponseReasonAndJsonOnTheMainThread() throws Exception {
+        for (boolean gate : new boolean[] {false, true}) {
+            if (gate) {
+                enableGate();
+            }
+            for (MockResponse response : new MockResponse[] {
+                    new MockResponse().setResponseCode(400).setBody("{\"msg\":\"Bad params\",\"code\":\"BadParams\"}"),
+                    new MockResponse().setResponseCode(503)}) {
+                deleted.set(false);
+                task = newTask();
+                List<Object[]> calls = new ArrayList<>();
+                TaskScheduler.failureCallbackMap.put(task.id, (reason, data) -> calls.add(
+                        new Object[] {reason, data, Looper.myLooper() == getMainLooper()}));
+                server.enqueue(response);
+                send();
+                assertEquals(1, calls.size());
+                assertEquals(lastResponse().errorMessage, calls.get(0)[0]);
+                assertTrue(lastResponse().responseJson == calls.get(0)[1]);
+                assertEquals(true, calls.get(0)[2]);
+            }
+        }
+        assertEquals("Bad params", responses.get(0).errorMessage);
+        assertEquals("{\"msg\":\"Bad params\",\"code\":\"BadParams\"}", responses.get(0).responseJson.toString());
+        assertEquals("Internal Server Error", responses.get(1).errorMessage);
+    }
+
+    void assertStoredFailure(MockResponse response, Class<?> type, IterableResponseObject.Category category,
+                             Integer status) throws Exception {
+        deleted.set(false);
+        task = newTask();
+        List<IterableResponseObject.Failure> failures = recordStoredFailures();
+        server.enqueue(response);
+        send();
+        assertOne(failures, type, category, status);
+    }
+
+    List<IterableResponseObject.Failure> recordStoredFailures() {
+        List<IterableResponseObject.Failure> failures = new ArrayList<>();
+        TaskScheduler.failureCallbackMap.put(task.id, new IterableHelper.FailureResultHandler() {
+            @Override
+            public void onFailure(String reason, JSONObject data) {
+                throw new AssertionError("legacy method called for " + reason);
+            }
+
+            @Override
+            public void onFailureResult(IterableResponseObject.Failure failure) {
+                failures.add(failure);
+            }
+        });
+        TaskScheduler.successCallbackMap.put(task.id, data -> {
+            throw new AssertionError("success after a failure");
+        });
+        return failures;
+    }
+
+    void assertOne(List<IterableResponseObject.Failure> failures, Class<?> type,
+                   IterableResponseObject.Category category, Integer status) {
+        assertEquals(failures.toString(), 1, failures.size());
+        IterableResponseObject.Failure failure = failures.get(0);
+        assertEquals(type, failure.getClass());
+        assertEquals(category, failure.getCategory());
+        assertEquals(status, failure.getHttpStatusCode());
+        if (failure instanceof IterableResponseObject.TerminalFailure) {
+            assertFalse(((IterableResponseObject.TerminalFailure) failure).isRetriesExhausted());
+        }
     }
 
     List<String> useQueue(IterableTask... tasks) {

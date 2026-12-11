@@ -12,6 +12,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
@@ -26,8 +27,11 @@ import okhttp3.mockwebserver.MockWebServer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -205,19 +209,35 @@ public class CorruptOfflineRowTest extends BaseTest {
     }
 
     private void assertNullApiKeyRequestFailsWithoutCrash() throws Exception {
-        List<String> failures = new ArrayList<>();
+        List<IterableResponseObject.Failure> failures = new ArrayList<>();
         List<JSONObject> successes = new ArrayList<>();
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
         scheduler.scheduleTask(new IterableApiRequest(null, IterableConstants.ENDPOINT_TRACK_PUSH_OPEN,
-                new JSONObject(), "POST", null, null, null), successes::add, (reason, data) -> failures.add(reason));
+                new JSONObject(), "POST", null, null, null), successes::add, new IterableHelper.FailureResultHandler() {
+                    @Override
+                    public void onFailure(String reason, JSONObject data) {
+                        throw new AssertionError("legacy method called");
+                    }
+
+                    @Override
+                    public void onFailureResult(IterableResponseObject.Failure failure) {
+                        failures.add(failure);
+                    }
+                });
         scheduler.scheduleTask(new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST",
                 null, null, null), null, null);
         drainLoopers();
 
         assertNoThreadErrors();
         assertEquals(1, failures.size());
+        IterableResponseObject.TerminalFailure failure = (IterableResponseObject.TerminalFailure) failures.get(0);
+        assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+        assertEquals("Offline task could not be processed", failure.getReason());
+        assertNull(failure.getHttpStatusCode());
+        assertNull(failure.getResponseJson());
+        assertFalse(failure.isRetriesExhausted());
         assertTrue("dropped request reported success", successes.isEmpty());
         assertEquals(1, server.getRequestCount());
         assertEquals("/api/test", server.takeRequest().getPath());
@@ -225,13 +245,43 @@ public class CorruptOfflineRowTest extends BaseTest {
         assertTrue(healthMonitor.canProcess());
     }
 
+    @Test
+    public void testDroppedRowGivesPlainHandlerTheSameFailureArguments() throws Exception {
+        IterableHelper.FailureHandler handler = mock(IterableHelper.FailureHandler.class);
+        assertCorruptRowDroppedAndValidTaskSent(validRequestData(), "PUSH", handler);
+        verify(handler).onFailure("Offline task could not be processed", null);
+        verifyNoMoreInteractions(handler);
+    }
+
+    @Test
+    public void testDroppedRowGivesFailureResultHandlerOneSdkTerminalFailure() throws Exception {
+        IterableHelper.FailureResultHandler handler = mock(IterableHelper.FailureResultHandler.class);
+        assertCorruptRowDroppedAndValidTaskSent(validRequestData(), "PUSH", handler);
+        ArgumentCaptor<IterableResponseObject.Failure> captor = ArgumentCaptor.forClass(IterableResponseObject.Failure.class);
+        verify(handler).onFailureResult(captor.capture());
+        verifyNoMoreInteractions(handler);
+        IterableResponseObject.TerminalFailure failure = (IterableResponseObject.TerminalFailure) captor.getValue();
+        assertEquals(IterableResponseObject.Category.SDK, failure.getCategory());
+        assertEquals("Offline task could not be processed", failure.getReason());
+        assertNull(failure.getHttpStatusCode());
+        assertNull(failure.getResponseJson());
+        assertNull(failure.getIterableCode());
+        assertFalse(failure.isRetriesExhausted());
+    }
+
     private void assertCorruptRowDroppedAndValidTaskSent(String corruptData, String corruptType) throws Exception {
         List<String> failures = new ArrayList<>();
+        assertCorruptRowDroppedAndValidTaskSent(corruptData, corruptType, (reason, data) -> failures.add(reason));
+        assertEquals("failure callback of dropped row (type=" + corruptType + ") not called", 1, failures.size());
+    }
+
+    private void assertCorruptRowDroppedAndValidTaskSent(String corruptData, String corruptType,
+                                                         IterableHelper.FailureHandler failureHandler) throws Exception {
         List<JSONObject> successes = new ArrayList<>();
         insertRow("corrupt", 1000L, corruptData, corruptType);
         insertRow("valid", 2000L, validRequestData(), "API");
         TaskScheduler.successCallbackMap.put("corrupt", successes::add);
-        TaskScheduler.failureCallbackMap.put("corrupt", (reason, data) -> failures.add(reason));
+        TaskScheduler.failureCallbackMap.put("corrupt", failureHandler);
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
 
@@ -239,7 +289,6 @@ public class CorruptOfflineRowTest extends BaseTest {
         drainLoopers();
 
         assertNoThreadErrors();
-        assertEquals("failure callback of dropped row (type=" + corruptType + ") not called", 1, failures.size());
         assertTrue("dropped row (type=" + corruptType + ") reported success", successes.isEmpty());
         assertFalse("failure callback of dropped row still registered",
                 TaskScheduler.failureCallbackMap.containsKey("corrupt"));
