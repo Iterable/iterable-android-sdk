@@ -121,16 +121,7 @@ public class IterableInAppManagerExpiryTest extends BaseTest {
     public void processMessages_messageExpiresDuringOnNewInApp_showsNextMessage() throws Exception {
         final long now = EXPIRES_AT - 60_000L;
         doReturn(now).when(utilsRule.iterableUtilSpy).currentTimeMillis();
-        JSONObject payload = new JSONObject(IterableTestUtils.getResourceString("inapp_payload_single.json"));
-        JSONArray messages = payload.getJSONArray(IterableConstants.ITERABLE_IN_APP_MESSAGE);
-        JSONObject expiring = messages.getJSONObject(0);
-        expiring.put(IterableConstants.ITERABLE_IN_APP_PRIORITY_LEVEL, 100.0);
-        expiring.put(IterableConstants.ITERABLE_IN_APP_EXPIRES_AT, now + 1_000L);
-        JSONObject next = new JSONObject(expiring.toString());
-        next.put(IterableConstants.KEY_MESSAGE_ID, "nextMessageId");
-        next.put(IterableConstants.ITERABLE_IN_APP_PRIORITY_LEVEL, 200.0);
-        next.put(IterableConstants.ITERABLE_IN_APP_EXPIRES_AT, now + 3_600_000L);
-        messages.put(next);
+        JSONObject payload = expiringAndNextPayload(now);
 
         // Like the React Native handler, which can block for up to 2 seconds before answering.
         when(inAppHandler.onNewInApp(any(IterableInAppMessage.class))).thenAnswer(invocation -> {
@@ -151,6 +142,64 @@ public class IterableInAppManagerExpiryTest extends BaseTest {
         assertFalse(expired.isRead());
         assertNotNull(IterableInAppDialogNotification.getInstance());
         assertTrue(shown.isRead());
+    }
+
+    @Test
+    public void autoDisplayFromWorkerThread_messageExpiresBeforeMainRuns_showsNextMessage() throws Exception {
+        final long now = EXPIRES_AT - 60_000L;
+        doReturn(now).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+        when(inAppHandler.onNewInApp(any(IterableInAppMessage.class))).thenReturn(IterableInAppHandler.InAppResponse.SHOW);
+        inAppManager.setAutoDisplayPaused(true);
+        dispatcher.enqueueResponse("/inApp/getMessages", new MockResponse().setBody(expiringAndNextPayload(now).toString()));
+        inAppManager.syncInApp();
+        shadowOf(getMainLooper()).idle();
+
+        // processMessages runs on the worker and posts the display; the message expires before main runs it.
+        LooperTestUtils.runOnBackgroundLooperAndWait(() -> inAppManager.setAutoDisplayPaused(false));
+        doReturn(now + 2_000L).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+        shadowOf(getMainLooper()).idle();
+
+        assertFalse(inAppManager.getMessageById(MESSAGE_ID).isRead());
+        assertNotNull(IterableInAppDialogNotification.getInstance());
+        assertTrue(inAppManager.getMessageById("nextMessageId").isRead());
+    }
+
+    @Test
+    public void processMessages_handlerPausesWhileMessageExpires_doesNotOfferNextMessage() throws Exception {
+        final long now = EXPIRES_AT - 60_000L;
+        doReturn(now).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+        when(inAppHandler.onNewInApp(any(IterableInAppMessage.class))).thenAnswer(invocation -> {
+            IterableInAppMessage message = invocation.getArgument(0);
+            if (MESSAGE_ID.equals(message.getMessageId())) {
+                inAppManager.setAutoDisplayPaused(true);
+                doReturn(now + 2_000L).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+            }
+            return IterableInAppHandler.InAppResponse.SHOW;
+        });
+
+        dispatcher.enqueueResponse("/inApp/getMessages", new MockResponse().setBody(expiringAndNextPayload(now).toString()));
+        inAppManager.syncInApp();
+        shadowOf(getMainLooper()).idle();
+
+        IterableInAppMessage next = inAppManager.getMessageById("nextMessageId");
+        verify(inAppHandler, never()).onNewInApp(next);
+        assertFalse(next.isProcessed());
+        assertNull(IterableInAppDialogNotification.getInstance());
+    }
+
+    // "expiring" (priority 100) expires a second after now, "nextMessageId" (priority 200) an hour after.
+    private JSONObject expiringAndNextPayload(long now) throws Exception {
+        JSONObject payload = new JSONObject(IterableTestUtils.getResourceString("inapp_payload_single.json"));
+        JSONArray messages = payload.getJSONArray(IterableConstants.ITERABLE_IN_APP_MESSAGE);
+        JSONObject expiring = messages.getJSONObject(0);
+        expiring.put(IterableConstants.ITERABLE_IN_APP_PRIORITY_LEVEL, 100.0);
+        expiring.put(IterableConstants.ITERABLE_IN_APP_EXPIRES_AT, now + 1_000L);
+        JSONObject next = new JSONObject(expiring.toString());
+        next.put(IterableConstants.KEY_MESSAGE_ID, "nextMessageId");
+        next.put(IterableConstants.ITERABLE_IN_APP_PRIORITY_LEVEL, 200.0);
+        next.put(IterableConstants.ITERABLE_IN_APP_EXPIRES_AT, now + 3_600_000L);
+        messages.put(next);
+        return payload;
     }
 
     // Mirrors the React Native bridge, which looks the message up by ID after the app got it from getMessages().
