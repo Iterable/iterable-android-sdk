@@ -22,6 +22,8 @@ class IterableApiClient {
     private static final String TAG = "IterableApiClient";
     private final @NonNull AuthProvider authProvider;
     private final @NonNull IterableRequestDispatchers requestDispatchers;
+    private final @NonNull IterableRemoteRetryConfig remoteRetryConfig;
+    private final @NonNull NetworkRetryPolicyProvider networkRetryPolicyProvider;
     private final OnlineRequestProcessor pushRegistrationRequestProcessor;
     // A newer push action invalidates retries from earlier registration or disable requests.
     private final AtomicLong pushRegistrationRequestGeneration = new AtomicLong();
@@ -46,23 +48,41 @@ class IterableApiClient {
         void resetAuth();
     }
 
-    IterableApiClient(@NonNull AuthProvider authProvider) {
-        this(authProvider, IterableRequestDispatchers.sdk());
+    interface NetworkRetryPolicyProvider {
+        @NonNull
+        IterableNetworkRetryPolicy getNetworkRetryPolicy();
     }
 
     IterableApiClient(
             @NonNull AuthProvider authProvider,
-            @NonNull IterableRequestDispatchers requestDispatchers
+            @NonNull IterableRequestDispatchers requestDispatchers,
+            @NonNull IterableRemoteRetryConfig remoteRetryConfig,
+            @NonNull NetworkRetryPolicyProvider networkRetryPolicyProvider
     ) {
         this.authProvider = authProvider;
         this.requestDispatchers = requestDispatchers;
-        pushRegistrationRequestProcessor =
-                new OnlineRequestProcessor(requestDispatchers.push());
+        this.remoteRetryConfig = remoteRetryConfig;
+        this.networkRetryPolicyProvider = networkRetryPolicyProvider;
+        pushRegistrationRequestProcessor = newOnlineRequestProcessor(requestDispatchers.push());
+    }
+
+    private OnlineRequestProcessor newOnlineRequestProcessor(IterableRequestDispatcher dispatcher) {
+        return new OnlineRequestProcessor(dispatcher, networkRetryPolicyProvider, remoteRetryConfig);
+    }
+
+    @NonNull
+    IterableRemoteRetryConfig getRemoteRetryConfig() {
+        return remoteRetryConfig;
+    }
+
+    @NonNull
+    IterableNetworkRetryPolicy getNetworkRetryPolicy() {
+        return networkRetryPolicyProvider.getNetworkRetryPolicy();
     }
 
     private synchronized RequestProcessor getRequestProcessor() {
         if (requestProcessor == null) {
-            requestProcessor = new OnlineRequestProcessor(requestDispatchers.online());
+            requestProcessor = newOnlineRequestProcessor(requestDispatchers.online());
         }
         return requestProcessor;
     }
@@ -72,7 +92,7 @@ class IterableApiClient {
                 && offlineRequestProcessor == null
                 && !hasPendingOfflineRequests()) {
             if (!(requestProcessor instanceof OnlineRequestProcessor)) {
-                requestProcessor = new OnlineRequestProcessor(requestDispatchers.online());
+                requestProcessor = newOnlineRequestProcessor(requestDispatchers.online());
             }
             return;
         }
@@ -85,7 +105,7 @@ class IterableApiClient {
         if (offlineMode) {
             requestProcessor = persistentOfflineRequestProcessor;
         } else if (!(requestProcessor instanceof OnlineRequestProcessor)) {
-            requestProcessor = new OnlineRequestProcessor(requestDispatchers.online());
+            requestProcessor = newOnlineRequestProcessor(requestDispatchers.online());
         }
     }
 
@@ -94,7 +114,9 @@ class IterableApiClient {
             offlineRequestProcessor = new OfflineRequestProcessor(
                         authProvider.getContext(),
                         requestDispatchers.offlineImmediate(),
-                        requestDispatchers.offlineStored()
+                        requestDispatchers.offlineStored(),
+                        remoteRetryConfig,
+                        networkRetryPolicyProvider
             );
         }
         return offlineRequestProcessor;
@@ -106,14 +128,15 @@ class IterableApiClient {
                 .hasPendingTasks();
     }
 
-    void getRemoteConfiguration(IterableHelper.IterableActionHandler actionHandler) {
+    void getRemoteConfiguration(@NonNull IterableHelper.SuccessHandler onSuccess, @NonNull IterableHelper.FailureHandler onFailure) {
         JSONObject requestJSON = new JSONObject();
         try {
             requestJSON.putOpt(IterableConstants.KEY_PLATFORM, IterableConstants.ITBL_PLATFORM_ANDROID);
             requestJSON.putOpt(IterableConstants.DEVICE_APP_PACKAGE_NAME, authProvider.getContext().getPackageName());
             requestJSON.put(IterableConstants.ITBL_KEY_SDK_VERSION, IterableConstants.ITBL_KEY_SDK_VERSION_NUMBER);
             requestJSON.put(IterableConstants.ITBL_SYSTEM_VERSION, Build.VERSION.RELEASE);
-            sendGetRequest(IterableConstants.ENDPOINT_GET_REMOTE_CONFIGURATION, requestJSON, actionHandler);
+            IterableApiRequest.AuthRetrySuccessHandler keptOnAuthRetry = onSuccess::onSuccess;
+            sendGetRequest(IterableConstants.ENDPOINT_GET_REMOTE_CONFIGURATION, requestJSON, keptOnAuthRetry, onFailure);
         } catch (JSONException e) {
             e.printStackTrace();
         }
