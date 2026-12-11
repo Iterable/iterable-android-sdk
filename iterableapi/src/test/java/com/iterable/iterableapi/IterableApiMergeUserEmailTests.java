@@ -6,6 +6,10 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
@@ -17,6 +21,7 @@ import org.json.JSONException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -437,8 +442,7 @@ public class IterableApiMergeUserEmailTests extends BaseTest {
         assertEquals(userId, IterableApi.getInstance().getUserId());
     }
 
-    @Test
-    public void testFailedMergeGivesFailureResultHandlerOneSdkTerminalFailure() throws Exception {
+    private void failMergeOnSetUserId(IterableHelper.FailureHandler handler) throws Exception {
         while (server.takeRequest(1, TimeUnit.SECONDS) != null) { }
         addResponse(IterableConstants.ENDPOINT_TRACK_UNKNOWN_SESSION);
         addResponse(IterableConstants.ENDPOINT_TRACK_PURCHASE);
@@ -449,8 +453,6 @@ public class IterableApiMergeUserEmailTests extends BaseTest {
 
         dispatcher.enqueueResponse("/" + IterableConstants.ENDPOINT_MERGE_USER,
                 new MockResponse().setResponseCode(400).setBody("{\"msg\":\"Merge failed\"}"));
-        List<IterableResponseObject.Failure> failures = new ArrayList<>();
-        IterableHelper.FailureResultHandler handler = failures::add;
         IterableApi.getInstance().setUserId("testUser2", null, handler);
         shadowOf(getMainLooper()).idle();
 
@@ -458,6 +460,13 @@ public class IterableApiMergeUserEmailTests extends BaseTest {
         assertNotNull(mergeRequest);
         assertEquals("/" + IterableConstants.ENDPOINT_MERGE_USER, mergeRequest.getPath());
         shadowOf(getMainLooper()).idle();
+    }
+
+    @Test
+    public void testFailedMergeGivesFailureResultHandlerOneSdkTerminalFailure() throws Exception {
+        List<IterableResponseObject.Failure> failures = new ArrayList<>();
+        IterableHelper.FailureResultHandler handler = failures::add;
+        failMergeOnSetUserId(handler);
         assertEquals(failures.toString(), 1, failures.size());
         IterableResponseObject.Failure failure = failures.get(0);
         assertEquals(IterableResponseObject.TerminalFailure.class, failure.getClass());
@@ -465,6 +474,26 @@ public class IterableApiMergeUserEmailTests extends BaseTest {
         assertEquals("Merge failed", failure.getReason());
         assertNull(failure.getHttpStatusCode());
         assertNull(failure.getResponseJson());
+    }
+
+    @Test
+    public void testFailedMergeCallsOnFailureResultOnAFailureResultHandlerMock() throws Exception {
+        IterableHelper.FailureResultHandler handler = mock(IterableHelper.FailureResultHandler.class);
+        failMergeOnSetUserId(handler);
+        ArgumentCaptor<IterableResponseObject.Failure> captor = ArgumentCaptor.forClass(IterableResponseObject.Failure.class);
+        verify(handler).onFailureResult(captor.capture());
+        verify(handler, never()).onFailure(any(), any());
+        assertEquals(IterableResponseObject.TerminalFailure.class, captor.getValue().getClass());
+        assertEquals(IterableResponseObject.Category.SDK, captor.getValue().getCategory());
+        assertEquals("Merge failed", captor.getValue().getReason());
+    }
+
+    @Test
+    public void testFailedMergeGivesPlainFailureHandlerTheReasonAndNullData() throws Exception {
+        List<String> calls = new ArrayList<>();
+        failMergeOnSetUserId((reason, data) -> calls.add(reason + "|" + data));
+        assertEquals(calls.toString(), 1, calls.size());
+        assertEquals("Merge failed|null", calls.get(0));
     }
 
     @Test

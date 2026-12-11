@@ -28,9 +28,11 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -1578,13 +1580,29 @@ public class IterableApiTest extends BaseTest {
         } else {
             IterableApi.getInstance().setUserId("userId", null, handler);
         }
+        failPushRegistration("token");
+    }
+
+    private void failPushRegistration(String deviceToken) throws Exception {
         server.enqueue(new MockResponse().setResponseCode(400).setBody(BAD_PARAMS));
-        IterableApi.getInstance().registerDeviceToken("token");
+        IterableApi.getInstance().registerDeviceToken(deviceToken);
         RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
         assertTrue(request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
-        Thread.sleep(100);
+        awaitPushExecutor();
         shadowOf(getMainLooper()).idle();
     }
+
+    private static void awaitPushExecutor() throws InterruptedException {
+        CountDownLatch drained = new CountDownLatch(1);
+        IterableExecutors.push().execute(drained::countDown);
+        assertTrue(drained.await(1, TimeUnit.SECONDS));
+    }
+
+    private boolean consentLogged() {
+        return getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE)
+                .getBoolean(IterableConstants.SHARED_PREFS_CONSENT_LOGGED, false);
+    }
+
 
     @Test
     public void testSetEmailAndSetUserIdPushRegistrationFailureIsTyped() throws Exception {
@@ -1598,6 +1616,47 @@ public class IterableApiTest extends BaseTest {
             assertEquals(Integer.valueOf(400), failure.getHttpStatusCode());
             assertEquals("Bad params", failure.getReason());
             assertEquals(getMainLooper().getThread(), recorder.threads.get(0));
+
+            failPushRegistration("token2");
+            assertEquals(recorder.typed.toString(), 1, recorder.typed.size());
+        }
+    }
+
+    @Test
+    public void testPushRegistrationFailureAfterLoginLogsVisitorConsent() throws Exception {
+        for (boolean withHandler : new boolean[]{true, false}) {
+            reInitIterableApi();
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN)) {
+                        return new MockResponse().setResponseCode(400).setBody(BAD_PARAMS);
+                    }
+                    return new MockResponse().setResponseCode(200).setBody("{}");
+                }
+            });
+            getContext().getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit();
+            IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
+                    .setPushIntegrationName("pushIntegration").setAutoPushRegistration(false)
+                    .setEnableUnknownUserActivation(true)
+                    .setIdentityResolution(new IterableIdentityResolution(true, true)).build());
+            IterableApi.getInstance().setVisitorUsageTracked(true);
+            TypedRecorder recorder = new TypedRecorder();
+            IterableApi.getInstance().setEmail("test@email.com", null, withHandler ? recorder : null);
+            shadowOf(getMainLooper()).idle();
+            assertFalse(consentLogged());
+            IterableApi.getInstance().registerDeviceToken("token");
+            RecordedRequest request;
+            do {
+                request = server.takeRequest(1, TimeUnit.SECONDS);
+                assertNotNull(request);
+            } while (!request.getPath().contains(IterableConstants.ENDPOINT_REGISTER_DEVICE_TOKEN));
+            awaitPushExecutor();
+            shadowOf(getMainLooper()).idle();
+            assertTrue("consent logged, handler=" + withHandler, consentLogged());
+            if (withHandler) {
+                recorder.single();
+            }
         }
     }
 
@@ -1626,10 +1685,13 @@ public class IterableApiTest extends BaseTest {
         IterableApi.initialize(getContext(), "apiKey", new IterableConfig.Builder()
                 .setAuthHandler(authHandler).setAutoPushRegistration(false).build());
         TypedRecorder recorder = new TypedRecorder();
-        IterableApi.getInstance().setEmail("test@email.com", null, recorder);
+        // A token at login keeps the auth handler from being asked, so no auth retry timer outlives the test.
+        IterableApi.getInstance().setEmail("test@email.com", "token", null, recorder);
         IterableApi.getInstance().setAuthToken(null, true);
         shadowOf(getMainLooper()).idle();
         recorder.assertSingleLocalFailure("JWT authentication is enabled but no valid authToken is available");
+        verifyNoMoreInteractions(authHandler);
+        assertNull(IterableApi.getInstance().getAuthManager().scheduledRefreshTask);
     }
 
     @Test

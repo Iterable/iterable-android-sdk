@@ -208,7 +208,7 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         }
     }
 
-    // Retriable when the runner kept the task, or for a JWT 401 that the auth path re-sends after the runner deletes it.
+    // Retriable when the runner kept the task, or for a JWT 401 that the auth path may re-send after the runner deletes it.
     // The policy never deletes a task for running out of retries.
     @NonNull
     private static IterableResponseObject.Failure storedTaskFailure(IterableTaskRunner.TaskResult result,

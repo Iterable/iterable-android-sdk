@@ -779,7 +779,7 @@ public class OfflineRetryGateTest extends BaseTest {
     }
 
     @Test
-    public void storedFailure_jwt401DeletedWithoutAutoRetry_isRetriableAuthBecauseTheAuthPathResends() throws Exception {
+    public void storedFailure_jwt401DeletedWithoutAutoRetry_isRetriableAuth() throws Exception {
         assertStoredFailure(jwt401(), IterableResponseObject.RetriableFailure.class,
                 IterableResponseObject.Category.AUTH, 401);
         assertTrue(deleted.get());

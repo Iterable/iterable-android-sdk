@@ -1210,9 +1210,7 @@ public class IterableApi {
     private void attemptAndProcessMerge(@NonNull String destinationUser, boolean isEmail, boolean merge, IterableHelper.FailureHandler failureHandler, String unknownUserId) {
         unknownUserMerge.tryMergeUser(apiClient, unknownUserId, destinationUser, isEmail, merge, (mergeResult, error) -> {
             if (!(Objects.equals(mergeResult, IterableConstants.MERGE_SUCCESSFUL) || Objects.equals(mergeResult, IterableConstants.MERGE_NOTREQUIRED))) {
-                if (failureHandler != null) {
-                    failureHandler.onFailure(error, null);
-                }
+                IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure(error));
             }
         });
     }
