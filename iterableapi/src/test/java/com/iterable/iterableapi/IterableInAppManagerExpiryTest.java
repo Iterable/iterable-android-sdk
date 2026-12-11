@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
@@ -184,6 +185,27 @@ public class IterableInAppManagerExpiryTest extends BaseTest {
         IterableInAppMessage next = inAppManager.getMessageById("nextMessageId");
         verify(inAppHandler, never()).onNewInApp(next);
         assertFalse(next.isProcessed());
+        assertNull(IterableInAppDialogNotification.getInstance());
+    }
+
+    @Test
+    public void showMessageFromWorkerThread_messageExpiresBeforeMainRuns_doesNotStartAutoDisplay() throws Exception {
+        final long now = EXPIRES_AT - 60_000L;
+        doReturn(now).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+        when(inAppHandler.onNewInApp(any(IterableInAppMessage.class))).thenReturn(IterableInAppHandler.InAppResponse.DEFER);
+        dispatcher.enqueueResponse("/inApp/getMessages", new MockResponse().setBody(expiringAndNextPayload(now).toString()));
+        inAppManager.syncInApp();
+        shadowOf(getMainLooper()).idle();
+        when(inAppHandler.onNewInApp(any(IterableInAppMessage.class))).thenReturn(IterableInAppHandler.InAppResponse.SHOW);
+        IterableInAppMessage expiring = inAppManager.getMessageById(MESSAGE_ID);
+        IterableInAppMessage next = inAppManager.getMessageById("nextMessageId");
+
+        LooperTestUtils.runOnBackgroundLooperAndWait(() -> inAppManager.showMessage(expiring));
+        doReturn(now + 2_000L).when(utilsRule.iterableUtilSpy).currentTimeMillis();
+        shadowOf(getMainLooper()).idle();
+
+        verify(inAppHandler, times(1)).onNewInApp(next);
+        assertFalse(next.isRead());
         assertNull(IterableInAppDialogNotification.getInstance());
     }
 
