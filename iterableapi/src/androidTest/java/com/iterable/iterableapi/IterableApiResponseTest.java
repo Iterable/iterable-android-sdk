@@ -15,15 +15,13 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.IOException;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.QueueDispatcher;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 
@@ -41,35 +39,13 @@ public class IterableApiResponseTest {
 
     private MockWebServer server;
 
-    private final Object scriptLock = new Object();
-    private final Deque<MockResponse> scriptedResponses = new ArrayDeque<>();
-    private MockResponse lastServedResponse;
-
     @Before
     public void setUp() throws IOException {
         server = new MockWebServer();
-        // Retries re-resolve the static endpoint override, so a stray retry from a previous test can
-        // land here. Repeating the last response once the script is empty stops it blocking forever.
-        server.setDispatcher(new Dispatcher() {
-            @Override
-            public MockResponse dispatch(RecordedRequest request) {
-                synchronized (scriptLock) {
-                    MockResponse next = scriptedResponses.poll();
-                    if (next != null) {
-                        lastServedResponse = next;
-                    }
-                    return currentFallback();
-                }
-            }
-
-            @Override
-            public MockResponse peek() {
-                synchronized (scriptLock) {
-                    MockResponse next = scriptedResponses.peek();
-                    return next != null ? next : currentFallback();
-                }
-            }
-        });
+        // An unstubbed request gets an immediate 404 instead of blocking until the client times out.
+        QueueDispatcher dispatcher = new QueueDispatcher();
+        dispatcher.setFailFast(true);
+        server.setDispatcher(dispatcher);
         server.start();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
         createIterableApi();
@@ -77,10 +53,6 @@ public class IterableApiResponseTest {
 
     @After
     public void tearDown() throws IOException {
-        synchronized (scriptLock) {
-            scriptedResponses.clear();
-            lastServedResponse = null;
-        }
         server.shutdown();
         server = null;
     }
@@ -100,17 +72,8 @@ public class IterableApiResponseTest {
         stubResponse(response);
     }
 
-    private MockResponse currentFallback() {
-        if (lastServedResponse == null) {
-            lastServedResponse = new MockResponse().setResponseCode(200).setBody("{}");
-        }
-        return lastServedResponse;
-    }
-
     private void stubResponse(MockResponse response) {
-        synchronized (scriptLock) {
-            scriptedResponses.add(response);
-        }
+        server.enqueue(response);
     }
 
     @Test
