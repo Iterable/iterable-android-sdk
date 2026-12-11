@@ -78,4 +78,10 @@ public class IterableTaskStorageTest extends BaseTest {
 
         assertTrue(storage.isCreatedInThisProcess(id));
     }
+
+    @Test
+    public void nullTaskIdIsIgnored() {
+        assertTrue(storage.deleteTask(null));
+        assertFalse(storage.isCreatedInThisProcess(null));
+    }
 }

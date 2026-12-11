@@ -101,7 +101,7 @@ class IterableTaskStorage {
     }
 
     boolean isCreatedInThisProcess(String taskId) {
-        return taskIdsCreatedInThisProcess.contains(taskId);
+        return taskId != null && taskIdsCreatedInThisProcess.contains(taskId);
     }
 
     boolean hasPendingTasks() {
@@ -167,10 +167,14 @@ class IterableTaskStorage {
         contentValues.put(ATTEMPTS, iterableTask.attempts);
 
         // Added before the insert, since the runner can pick up the row as soon as it is written.
-        taskIdsCreatedInThisProcess.add(iterableTask.id);
+        if (iterableTask.id != null) {
+            taskIdsCreatedInThisProcess.add(iterableTask.id);
+        }
         long rowId = database.insert(ITERABLE_TASK_TABLE_NAME, null, contentValues);
         if (rowId == -1) {
-            taskIdsCreatedInThisProcess.remove(iterableTask.id);
+            if (iterableTask.id != null) {
+                taskIdsCreatedInThisProcess.remove(iterableTask.id);
+            }
             notifyDBError();
             return null;
         }
@@ -374,7 +378,9 @@ class IterableTaskStorage {
     boolean deleteTask(String id) {
         if (!isDatabaseReady()) return false;
         int numberOfEntriesDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " =?", new String[]{id});
-        taskIdsCreatedInThisProcess.remove(id);
+        if (id != null) {
+            taskIdsCreatedInThisProcess.remove(id);
+        }
         IterableLogger.v(TAG, "Deleted entry - " + numberOfEntriesDeleted);
         return true;
     }
