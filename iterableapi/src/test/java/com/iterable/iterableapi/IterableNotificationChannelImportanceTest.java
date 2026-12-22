@@ -44,6 +44,15 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     @Test
+    public void channelNameOverride_placeholderChannelUsesOverriddenName() throws Exception {
+        ForegroundInfo foregroundInfo = newImagePushWorker(withChannelNameOverride("Traitement")).getForegroundInfo();
+
+        NotificationChannel placeholder = getNotificationManager()
+                .getNotificationChannel(foregroundInfo.getNotification().getChannelId());
+        assertEquals("Traitement", placeholder.getName().toString());
+    }
+
+    @Test
     public void blankChannelNameOverride_placeholderChannelUsesFallbackName() throws Exception {
         ForegroundInfo foregroundInfo = newImagePushWorker(withChannelNameOverride(" ")).getForegroundInfo();
 
