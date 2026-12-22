@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -30,9 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -97,26 +96,30 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     // Lets initialize finish restoring the stored user and creating the manager right after the call's identity check.
-    private UnknownUserManager restoreStoredUserAfterIdentityCheck(IterableApi base) {
-        IterableApi api = spy(base);
-        IterableApi.sharedInstance = api;
-        UnknownUserManager manager = mock(UnknownUserManager.class);
+    private static void restoreStoredUserAfterIdentityCheck(UnknownUserManager manager) {
         AtomicBoolean restored = new AtomicBoolean();
-        doAnswer(invocation -> {
-            Object initialized = invocation.callRealMethod();
-            if (restored.compareAndSet(false, true)) {
-                setField(api, "_email", TEST_EMAIL);
-                setField(api, "unknownUserManager", manager);
+        IterableApi.sharedInstance = new IterableApi(mock(IterableInAppManager.class)) {
+            @Override
+            boolean checkSDKInitialization() {
+                boolean initialized = super.checkSDKInitialization();
+                if (restored.compareAndSet(false, true)) {
+                    try {
+                        setField(this, "_email", TEST_EMAIL);
+                        setField(this, "unknownUserManager", manager);
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                return initialized;
             }
-            return initialized;
-        }).when(api).checkSDKInitialization();
-        return manager;
+        };
     }
 
-    private void assertStoredUserCallNotCachedAsVisitor(IterableApi base, Consumer<IterableApi> call) {
-        UnknownUserManager manager = restoreStoredUserAfterIdentityCheck(base);
+    private void assertStoredUserCallNotCachedAsVisitor(Supplier<IterableApi> window, Consumer<IterableApi> call) {
+        UnknownUserManager manager = mock(UnknownUserManager.class);
+        restoreStoredUserAfterIdentityCheck(manager);
 
-        call.accept(IterableApi.sharedInstance);
+        call.accept(window.get());
 
         verifyNoInteractions(manager);
     }
@@ -238,26 +241,26 @@ public class IterableBackgroundInitRobustnessTest {
 
     @Test
     public void updateUser_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
-        assertStoredUserCallNotCachedAsVisitor(startBackgroundInitWindow(), api -> api.updateUser(new JSONObject()));
+        assertStoredUserCallNotCachedAsVisitor(this::startBackgroundInitWindow, api -> api.updateUser(new JSONObject()));
     }
 
     @Test
     public void track4_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
-        assertStoredUserCallNotCachedAsVisitor(startBackgroundInitWindow(), api -> api.track("event", 0, 0, null));
+        assertStoredUserCallNotCachedAsVisitor(this::startBackgroundInitWindow, api -> api.track("event", 0, 0, null));
     }
 
     @Test
     public void registerDeviceToken_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
-        assertStoredUserCallNotCachedAsVisitor(afterInitTimeout(), api -> api.registerDeviceToken("fcm-token"));
+        assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.registerDeviceToken("fcm-token"));
     }
 
     @Test
     public void updateCart_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
-        assertStoredUserCallNotCachedAsVisitor(afterInitTimeout(), api -> api.updateCart(new ArrayList<>()));
+        assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.updateCart(new ArrayList<>()));
     }
 
     @Test
     public void trackPurchase_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
-        assertStoredUserCallNotCachedAsVisitor(afterInitTimeout(), api -> api.trackPurchase(1.0, new ArrayList<>(), null, null));
+        assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.trackPurchase(1.0, new ArrayList<>(), null, null));
     }
 }
