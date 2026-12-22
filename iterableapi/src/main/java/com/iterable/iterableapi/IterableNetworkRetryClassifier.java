@@ -46,6 +46,36 @@ class IterableNetworkRetryClassifier {
         return classify(code, response.responseJson);
     }
 
+    enum OfflineAction {
+        SUCCESS,
+        DELETE,
+        KEEP_BURST,
+        KEEP_NO_BURST,
+        PAUSE
+    }
+
+    // Only for the retry gate on, which implies autoRetry, so any 401 pauses. Codes that aren't a clear client
+    // error stay queued, since a failure like a captive portal hits every task and would otherwise drain the queue.
+    @NonNull
+    static OfflineAction classifyOffline(@NonNull IterableApiResponse response) {
+        if (response.success) {
+            return OfflineAction.SUCCESS;
+        }
+        int code = response.responseCode;
+        if (code == 401) {
+            return OfflineAction.PAUSE;
+        }
+        if (classify(response) == Outcome.RETRIABLE) {
+            return OfflineAction.KEEP_BURST;
+        }
+        boolean failed2xx = code >= 200 && code < 300;
+        boolean clientError = code >= 400 && code < 500 && code != 429;
+        if (failed2xx || clientError) {
+            return OfflineAction.DELETE;
+        }
+        return OfflineAction.KEEP_NO_BURST;
+    }
+
     // A 0 code is treated as a connection error or timeout; classify(IterableApiResponse) filters out other code-0 failures.
     @NonNull
     static Outcome classify(int responseCode, @Nullable JSONObject json) {

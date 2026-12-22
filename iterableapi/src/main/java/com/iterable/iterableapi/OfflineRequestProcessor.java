@@ -59,7 +59,8 @@ class OfflineRequestProcessor implements RequestProcessor {
                 healthMonitor,
                 classification,
                 offlineRequestDispatcher,
-                remoteRetryConfig);
+                remoteRetryConfig,
+                networkRetryPolicyProvider);
         taskScheduler = new TaskScheduler(
                 taskStorage,
                 taskRunner,

@@ -71,7 +71,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 new ApiEndpointClassification(),
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
         server = new MockWebServer();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
@@ -593,7 +594,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_DISABLE_DEVICE, new JSONObject(), "POST", null, null, null);
@@ -626,7 +628,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         when(mockTaskStorage.getNextScheduledTaskNotRequiringJwt(classification)).thenReturn(null);
@@ -653,7 +656,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest trackRequestA = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK, new JSONObject("{\"eventName\":\"A\"}"), "POST", null, null, null);
@@ -702,7 +706,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest trackRequest = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK, new JSONObject(), "POST", null, null, null);
