@@ -42,6 +42,7 @@ public class IterableBackgroundInitRobustnessTest {
 
     private static final String TEST_API_KEY = "test-api-key";
     private static final String TEST_EMAIL = "user@example.com";
+    private static final String TEST_USER_ID = "user-id";
     private static final String DROP_WARNING = "No user is loaded yet and unknown user activation is not ready, dropping this call";
 
     private Context context;
@@ -89,6 +90,20 @@ public class IterableBackgroundInitRobustnessTest {
         return api;
     }
 
+    private static IterableApi withUnknownUserManager(IterableApi api, UnknownUserManager manager) throws Exception {
+        setField(api, "unknownUserManager", manager);
+        return api;
+    }
+
+    private static void callAllUnknownUserSites(IterableApi api) throws Exception {
+        api.updateUser(new JSONObject().put("key", "value"));
+        api.track("event", 1, 2, null);
+        api.updateCart(new ArrayList<>());
+        api.trackPurchase(1.0, new ArrayList<>(), null, null);
+        api.registerDeviceToken("fcm-token");
+        waitForPushExecutor();
+    }
+
     private static void setField(IterableApi api, String name, Object value) throws Exception {
         Field field = IterableApi.class.getDeclaredField(name);
         field.setAccessible(true);
@@ -96,7 +111,7 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     // Lets initialize finish restoring the stored user and creating the manager right after the call's identity check.
-    private static void restoreStoredUserAfterIdentityCheck(UnknownUserManager manager) {
+    private static AtomicBoolean restoreStoredUserAfterIdentityCheck(UnknownUserManager manager) {
         AtomicBoolean restored = new AtomicBoolean();
         IterableApi.sharedInstance = new IterableApi(mock(IterableInAppManager.class)) {
             @Override
@@ -113,15 +128,19 @@ public class IterableBackgroundInitRobustnessTest {
                 return initialized;
             }
         };
+        return restored;
     }
 
-    private void assertStoredUserCallNotCachedAsVisitor(Supplier<IterableApi> window, Consumer<IterableApi> call) {
+    private void assertStoredUserCallNotCachedAsVisitor(Supplier<IterableApi> window, Consumer<IterableApi> call) throws Exception {
         UnknownUserManager manager = mock(UnknownUserManager.class);
-        restoreStoredUserAfterIdentityCheck(manager);
+        AtomicBoolean restored = restoreStoredUserAfterIdentityCheck(manager);
 
         call.accept(window.get());
+        waitForPushExecutor();
 
+        assertTrue(restored.get());
         verifyNoInteractions(manager);
+        assertDroppedWithWarning();
     }
 
     private static void waitForPushExecutor() throws InterruptedException {
@@ -199,6 +218,45 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
+    public void guard_registerDeviceToken_afterInitTimeout_loggedInByUserIdOnly_sendsRequest() throws Exception {
+        IterableApi api = afterInitTimeout();
+        setField(api, "_userId", TEST_USER_ID);
+
+        api.registerDeviceToken("fcm-token");
+        waitForPushExecutor();
+
+        verify(apiClient, times(1)).registerDeviceToken(isNull(), eq(TEST_USER_ID), isNull(), any(), eq("fcm-token"),
+                isNull(), anyMap(), any(), any());
+    }
+
+    @Test
+    public void guard_unknownUserActivationOff_noUser_callsAreNotCachedOrSent() throws Exception {
+        IterableApi api = afterInitTimeout();
+        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(false).build();
+        UnknownUserManager manager = mock(UnknownUserManager.class);
+
+        callAllUnknownUserSites(withUnknownUserManager(api, manager));
+
+        verifyNoInteractions(manager);
+        verifyNoInteractions(apiClient);
+    }
+
+    @Test
+    public void guard_unknownUserIdOnly_callsAreSentNotCached() throws Exception {
+        IterableApi api = afterInitTimeout();
+        setField(api, "_userIdUnknown", "unknown-user-id");
+        UnknownUserManager manager = mock(UnknownUserManager.class);
+
+        callAllUnknownUserSites(withUnknownUserManager(api, manager));
+
+        verifyNoInteractions(manager);
+        verify(apiClient).updateUser(any(), eq(false));
+        verify(apiClient).track("event", 1, 2, null);
+        verify(apiClient).updateCart(any());
+        verify(apiClient).trackPurchase(eq(1.0), any(), isNull(), isNull());
+    }
+
+    @Test
     public void guard_updateCart_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
         List<CommerceItem> items = new ArrayList<>();
 
@@ -240,27 +298,27 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void updateUser_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
+    public void updateUser_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() throws Exception {
         assertStoredUserCallNotCachedAsVisitor(this::startBackgroundInitWindow, api -> api.updateUser(new JSONObject()));
     }
 
     @Test
-    public void track4_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
+    public void track4_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() throws Exception {
         assertStoredUserCallNotCachedAsVisitor(this::startBackgroundInitWindow, api -> api.track("event", 0, 0, null));
     }
 
     @Test
-    public void registerDeviceToken_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
+    public void registerDeviceToken_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() throws Exception {
         assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.registerDeviceToken("fcm-token"));
     }
 
     @Test
-    public void updateCart_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
+    public void updateCart_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() throws Exception {
         assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.updateCart(new ArrayList<>()));
     }
 
     @Test
-    public void trackPurchase_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() {
+    public void trackPurchase_storedUserRestoredAfterIdentityCheck_notCachedAsVisitor() throws Exception {
         assertStoredUserCallNotCachedAsVisitor(this::afterInitTimeout, api -> api.trackPurchase(1.0, new ArrayList<>(), null, null));
     }
 }
