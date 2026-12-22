@@ -1,8 +1,10 @@
 package com.iterable.iterableapi;
 
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,42 +12,27 @@ import android.content.Context;
 import android.os.Bundle;
 
 import androidx.work.Data;
+import androidx.work.ForegroundInfo;
 import androidx.work.testing.TestListenableWorkerBuilder;
 
 import com.google.firebase.messaging.RemoteMessage;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 import org.robolectric.annotation.Config;
-
-import okhttp3.mockwebserver.MockWebServer;
 
 // WorkManager calls getForegroundInfo() before doWork() for expedited work only below API 31.
 @Config(sdk = {28, 30})
 public class IterableNotificationChannelImportanceTest extends BaseTest {
 
-    private MockWebServer server;
-
-    @Before
-    public void setUp() throws Exception {
-        IterableTestUtils.resetIterableApi();
-        IterableTestUtils.createIterableApiNew();
-
-        server = new MockWebServer();
-        IterableApi.overrideURLEndpointPath(server.url("").toString());
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        if (server != null) {
-            server.shutdown();
-        }
-    }
-
     @Test
     public void imagePushFirst_workerForegroundInfo_leavesDefaultChannelAbsentOrHigh() throws Exception {
-        newImagePushWorker().getForegroundInfo();
+        ForegroundInfo foregroundInfo = newImagePushWorker().getForegroundInfo();
+
+        String foregroundChannelId = foregroundInfo.getNotification().getChannelId();
+        assertNotNull("The foreground notification's channel should exist",
+                getNotificationManager().getNotificationChannel(foregroundChannelId));
+        assertFalse("The foreground notification should not use the default channel",
+                getContext().getPackageName().equals(foregroundChannelId));
 
         NotificationChannel channel = getDefaultChannel();
         if (channel != null) {
@@ -67,6 +54,27 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
         runImagePushLikeWorkManagerBelowApi31();
 
         assertDefaultChannelImportance(NotificationManager.IMPORTANCE_HIGH);
+    }
+
+    @Test
+    public void imagePushFirst_badgingOff_defaultChannelIsHigh() throws Exception {
+        Bundle metaData = new Bundle();
+        metaData.putBoolean(IterableConstants.NOTIFICAION_BADGING, false);
+        shadowOf(getContext().getPackageManager())
+                .getInternalMutablePackageInfo(getContext().getPackageName())
+                .applicationInfo.metaData = metaData;
+
+        runImagePushLikeWorkManagerBelowApi31();
+
+        assertDefaultChannelImportance(NotificationManager.IMPORTANCE_HIGH);
+    }
+
+    @Test
+    @Config(sdk = 25)
+    public void belowApi26_workerForegroundInfo_createsNoChannel() throws Exception {
+        newImagePushWorker().getForegroundInfo();
+
+        assertTrue(shadowOf(getNotificationManager()).getNotificationChannels().isEmpty());
     }
 
     @Test
