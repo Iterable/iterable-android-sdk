@@ -757,8 +757,8 @@ public class IterableTaskRunnerTest extends BaseTest {
         verify(mockTaskStorage).updateIsProcessing(task.id, false);
         assertEquals(1, countPendingProcessMessages(taskRunner));
 
-        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry");
-        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry");
+        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry", ReflectionHelpers.ClassParameter.from(long.class, 2_000L));
+        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry", ReflectionHelpers.ClassParameter.from(long.class, 60_000L));
 
         assertEquals(1, countPendingProcessMessages(taskRunner));
     }

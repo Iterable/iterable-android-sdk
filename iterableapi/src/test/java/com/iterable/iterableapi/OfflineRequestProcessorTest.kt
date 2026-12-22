@@ -221,6 +221,16 @@ class OfflineRequestProcessorTest : BaseTest() {
         }
     }
 
+    @Test
+    fun `logout deletes the stored tasks and clears the runner's retry state`() {
+        val runner = mock(IterableTaskRunner::class.java)
+        val storage = mock(IterableTaskStorage::class.java)
+        OfflineRequestProcessor(taskScheduler, runner, storage, healthMonitor, immediateRequestDispatcher, remoteRetryConfig) { enabledPolicy }
+            .onLogout(context)
+        verify(storage).deleteAllTasks()
+        verify(runner).clearRetryState()
+    }
+
     private fun sendAfterFailedInsertAndGetJwt401(): MockWebServer {
         `when`(healthMonitor.canSchedule()).thenReturn(true)
         val storage = mock(IterableTaskStorage::class.java)
