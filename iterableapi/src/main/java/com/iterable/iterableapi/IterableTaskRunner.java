@@ -139,7 +139,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
         if (disposed) {
             return;
         }
-        handler.removeCallbacksAndMessages(OPERATION_PROCESS_TASKS);
+        handler.removeMessages(OPERATION_PROCESS_TASKS);
         handler.sendEmptyMessageDelayed(OPERATION_PROCESS_TASKS, RETRY_INTERVAL_SECONDS * 1000);
     }
 
@@ -195,7 +195,17 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
 
     @WorkerThread
     private void processTask(@NonNull IterableTask task, boolean autoRetry) {
-        if (disposed || task.taskType != IterableTaskType.API) {
+        if (disposed) {
+            return;
+        }
+
+        if (task.id == null || task.taskType != IterableTaskType.API) {
+            IterableLogger.e(TAG, "Dropping corrupt offline task: id=" + task.id + ", type=" + task.taskType);
+            taskStorage.deleteTask(task.id);
+            if (task.id != null) {
+                callTaskCompletedListeners(task.id, TaskResult.FAILURE, null);
+            }
+            runNow();
             return;
         }
 
@@ -224,7 +234,6 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             );
         } catch (Exception e) {
             IterableLogger.e(TAG, "Error while processing request task", e);
-            healthMonitor.onDBError();
             handleTaskResponse(task, autoRetry, null);
         }
     }
@@ -275,7 +284,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             jsonData.getJSONObject("data").put(IterableConstants.KEY_CREATED_AT, task.createdAt / 1000);
             return jsonData;
         } catch (JSONException e) {
-            e.printStackTrace();
+            IterableLogger.e(TAG, "Unreadable offline task " + task.id + ": " + e.getClass().getSimpleName());
         }
         return null;
     }

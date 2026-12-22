@@ -13,6 +13,8 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 - A remote configuration response without `offlineMode` no longer stops the SDK from reading `autoRetry`. Each field is now applied on its own, and a missing `offlineMode` keeps the saved value. If the remote configuration request fails, the saved values are kept, and an error response body is no longer read as a configuration.
+- With offline mode on, scheduling a retry of a stored request now replaces the retry already pending. Previously the pending retries were never cancelled and could stack up.
+- With offline mode on, a stored request the SDK can't read is now dropped, and the rest of the queue keeps processing. Its failure callback is called only if the request was queued in this app session and has a task ID. Previously it could crash the app or stop the offline queue.
 
 ## [3.11.3]
 
