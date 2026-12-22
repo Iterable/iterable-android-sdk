@@ -3,12 +3,15 @@ package com.iterable.iterableapi;
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
+import static junit.framework.Assert.assertNull;
 import static junit.framework.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.res.Resources;
 import android.os.Bundle;
 
 import androidx.work.Data;
@@ -21,28 +24,37 @@ import org.junit.Test;
 import org.robolectric.annotation.Config;
 
 // WorkManager calls getForegroundInfo() before doWork() for expedited work only below API 31.
-@Config(sdk = {28, 30})
+@Config(sdk = {26, 27, 28, 30})
 public class IterableNotificationChannelImportanceTest extends BaseTest {
 
     @Test
-    public void imagePushFirst_workerForegroundInfo_leavesDefaultChannelAbsentOrHigh() throws Exception {
-        ForegroundInfo foregroundInfo = newImagePushWorker().getForegroundInfo();
+    public void imagePushFirst_workerForegroundInfo_usesLowPlaceholderChannelAndLeavesDefaultChannelAbsent() throws Exception {
+        ForegroundInfo foregroundInfo = newImagePushWorker(getContext()).getForegroundInfo();
 
         String foregroundChannelId = foregroundInfo.getNotification().getChannelId();
-        assertNotNull("The foreground notification's channel should exist",
-                getNotificationManager().getNotificationChannel(foregroundChannelId));
         assertFalse("The foreground notification should not use the default channel",
                 getContext().getPackageName().equals(foregroundChannelId));
+        NotificationChannel placeholder = getNotificationManager().getNotificationChannel(foregroundChannelId);
+        assertNotNull("The foreground notification's channel should exist", placeholder);
+        assertEquals(getContext().getString(R.string.iterable_push_processing_channel_name), placeholder.getName().toString());
+        assertEquals(NotificationManager.IMPORTANCE_LOW, placeholder.getImportance());
+        assertFalse(placeholder.canShowBadge());
 
-        NotificationChannel channel = getDefaultChannel();
-        if (channel != null) {
-            assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.getImportance());
-        }
+        assertNull("The worker should not create the default channel", getDefaultChannel());
+    }
+
+    @Test
+    public void blankChannelNameOverride_placeholderChannelUsesFallbackName() throws Exception {
+        ForegroundInfo foregroundInfo = newImagePushWorker(withChannelNameOverride(" ")).getForegroundInfo();
+
+        NotificationChannel placeholder = getNotificationManager()
+                .getNotificationChannel(foregroundInfo.getNotification().getChannelId());
+        assertEquals("Push notification processing", placeholder.getName().toString());
     }
 
     @Test
     public void imagePushFirst_thenRegularPush_defaultChannelIsHigh() throws Exception {
-        newImagePushWorker().getForegroundInfo();
+        newImagePushWorker(getContext()).getForegroundInfo();
 
         IterableFirebaseMessagingService.handleMessageReceived(getContext(), regularPush());
 
@@ -66,15 +78,15 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
 
         runImagePushLikeWorkManagerBelowApi31();
 
+        assertFalse(getDefaultChannel().canShowBadge());
         assertDefaultChannelImportance(NotificationManager.IMPORTANCE_HIGH);
     }
 
+    // API 25 has no channel API to query, so this only guards against touching NotificationChannel there.
     @Test
     @Config(sdk = 25)
-    public void belowApi26_workerForegroundInfo_createsNoChannel() throws Exception {
-        newImagePushWorker().getForegroundInfo();
-
-        assertTrue(shadowOf(getNotificationManager()).getNotificationChannels().isEmpty());
+    public void belowApi26_workerForegroundInfo_doesNotThrow() throws Exception {
+        newImagePushWorker(getContext()).getForegroundInfo();
     }
 
     @Test
@@ -106,23 +118,46 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     private void runImagePushLikeWorkManagerBelowApi31() throws Exception {
-        IterableNotificationWorker worker = newImagePushWorker();
+        IterableNotificationWorker worker = newImagePushWorker(getContext());
         worker.getForegroundInfo();
         worker.doWork();
         assertTrue("The image push should have been posted",
                 getNotificationManager().getActiveNotifications().length > 0);
     }
 
-    private IterableNotificationWorker newImagePushWorker() throws Exception {
+    private IterableNotificationWorker newImagePushWorker(Context context) throws Exception {
         Bundle extras = new Bundle();
         extras.putString(IterableConstants.ITERABLE_DATA_KEY,
                 IterableTestUtils.getImagePushPayload(IterableTestUtils.getUnreachableUrl()));
         extras.putString(IterableConstants.ITERABLE_DATA_BODY, "Image push");
         Data inputData = IterableNotificationWorker.createInputData(extras);
         return TestListenableWorkerBuilder
-                .from(getContext(), IterableNotificationWorker.class)
+                .from(context, IterableNotificationWorker.class)
                 .setInputData(inputData)
                 .build();
+    }
+
+    private Context withChannelNameOverride(String name) {
+        Context base = getContext();
+        Resources baseResources = base.getResources();
+        Resources resources = new Resources(baseResources.getAssets(),
+                baseResources.getDisplayMetrics(), baseResources.getConfiguration()) {
+            @Override
+            public String getString(int id) {
+                return id == R.string.iterable_push_processing_channel_name ? name : super.getString(id);
+            }
+        };
+        return new ContextWrapper(base) {
+            @Override
+            public Context getApplicationContext() {
+                return this;
+            }
+
+            @Override
+            public Resources getResources() {
+                return resources;
+            }
+        };
     }
 
     private RemoteMessage regularPush() throws Exception {

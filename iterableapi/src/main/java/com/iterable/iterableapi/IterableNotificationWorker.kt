@@ -25,6 +25,9 @@ internal class IterableNotificationWorker(
         // Must never be the push channel id: Android won't raise a channel's importance after it is created.
         private const val FOREGROUND_CHANNEL_ID = "iterable_push_processing"
 
+        // createNotificationChannel throws on an empty name, which would fail the work and drop the push.
+        private const val FOREGROUND_CHANNEL_FALLBACK_NAME = "Push notification processing"
+
         const val KEY_NOTIFICATION_DATA_JSON = "notification_data_json"
         const val EXTRA_MESSAGE_ID = "iterable_message_id"
 
@@ -50,7 +53,8 @@ internal class IterableNotificationWorker(
                 .getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val channel = NotificationChannel(
                 FOREGROUND_CHANNEL_ID,
-                applicationContext.getString(R.string.iterable_push_processing_channel_name),
+                applicationContext.getString(R.string.iterable_push_processing_channel_name)
+                    .takeIf { it.isNotBlank() } ?: FOREGROUND_CHANNEL_FALLBACK_NAME,
                 NotificationManager.IMPORTANCE_LOW
             )
             channel.setShowBadge(false)
