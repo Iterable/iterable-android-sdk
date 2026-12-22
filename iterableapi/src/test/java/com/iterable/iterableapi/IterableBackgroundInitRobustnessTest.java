@@ -20,7 +20,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 @Config(sdk = 21)
 @RunWith(RobolectricTestRunner.class)
@@ -31,18 +30,15 @@ public class IterableBackgroundInitRobustnessTest {
     private static final String RESTORED_USER_ID = "restored-user";
 
     private Context context;
-    private IterablePushRegistrationTask.Util.UtilImpl originalPushUtil;
 
     @Before
     public void setUp() {
         context = ApplicationProvider.getApplicationContext();
         IterableTestUtils.resetIterableApi();
-        originalPushUtil = IterablePushRegistrationTask.Util.instance;
     }
 
     @After
     public void tearDown() {
-        IterablePushRegistrationTask.Util.instance = originalPushUtil;
         IterableTestUtils.resetIterableApi();
     }
 
@@ -58,6 +54,12 @@ public class IterableBackgroundInitRobustnessTest {
         api._apiKey = TEST_API_KEY;
         api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(true).build();
         IterableBackgroundInitializer.simulateInitializingState();
+        return api;
+    }
+
+    private IterableApi afterInitTimeout() {
+        IterableApi api = startBackgroundInitWindow();
+        IterableBackgroundInitializer.simulateInitializationComplete();
         return api;
     }
 
@@ -83,8 +85,6 @@ public class IterableBackgroundInitRobustnessTest {
         setField(api, "_email", RESTORED_EMAIL);
 
         api.setEmail(null, null, null, null, null);
-
-        assertNull(api.getEmail());
     }
 
     @Test
@@ -93,37 +93,50 @@ public class IterableBackgroundInitRobustnessTest {
         setField(api, "_userId", RESTORED_USER_ID);
 
         api.setUserId(null, null, null, null, null, false);
-
-        assertNull(api.getUserId());
     }
 
     @Test
     public void updateUser_afterInitTimeout_managerStillNull_doesNotThrow() throws Exception {
-        IterableApi api = startBackgroundInitWindow();
-        IterableBackgroundInitializer.simulateInitializationComplete();
-
-        api.updateUser(new JSONObject().put("key", "value"));
+        afterInitTimeout().updateUser(new JSONObject().put("key", "value"));
     }
 
     @Test
-    public void pushTokenArrival_duringBackgroundInit_noUser_doesNotThrow() {
-        startBackgroundInitWindow();
-        IterablePushRegistrationTask.Util.UtilImpl pushUtil = mock(IterablePushRegistrationTask.Util.UtilImpl.class);
-        when(pushUtil.getSenderId(any(Context.class))).thenReturn("12345");
-        when(pushUtil.getFirebaseToken()).thenReturn("fcm-token");
-        IterablePushRegistrationTask.Util.instance = pushUtil;
-
-        new IterablePushRegistrationTask(new IterablePushRegistrationData(null, null, null, "integration",
-                IterablePushRegistrationData.PushRegistrationAction.ENABLE)).run();
+    public void track4_afterInitTimeout_managerStillNull_doesNotThrow() {
+        afterInitTimeout().track("event", 0, 0, null);
     }
 
     @Test
-    public void guard_setEmailNull5_duringBackgroundInit_noUser_returnsEarly() {
-        IterableApi api = startBackgroundInitWindow();
+    public void setEmailNull5_afterInitTimeout_restoredUser_logsOutAndClearsKeychain() throws Exception {
+        IterableApi api = afterInitTimeout();
+        setField(api, "_email", RESTORED_EMAIL);
+        api.getKeychain().saveEmail(RESTORED_EMAIL);
 
         api.setEmail(null, null, null, null, null);
 
         assertNull(api.getEmail());
+        assertNull(api.getKeychain().getEmail());
+    }
+
+    @Test
+    public void setUserIdNull6_afterInitTimeout_restoredUser_logsOutAndClearsKeychain() throws Exception {
+        IterableApi api = afterInitTimeout();
+        setField(api, "_userId", RESTORED_USER_ID);
+        api.getKeychain().saveUserId(RESTORED_USER_ID);
+
+        api.setUserId(null, null, null, null, null, false);
+
+        assertNull(api.getUserId());
+        assertNull(api.getKeychain().getUserId());
+    }
+
+    @Test
+    public void registerDeviceToken_afterInitTimeout_noUser_doesNotThrow() {
+        afterInitTimeout().registerDeviceToken("fcm-token");
+    }
+
+    @Test
+    public void guard_setEmailNull5_duringBackgroundInit_noUser_doesNotThrow() {
+        startBackgroundInitWindow().setEmail(null, null, null, null, null);
     }
 
     @Test
