@@ -61,7 +61,7 @@ class EmptyInAppManager extends IterableInAppManager {
     public synchronized void setRead(@NonNull IterableInAppMessage message, boolean read, @Nullable IterableHelper.SuccessHandler successHandler, @Nullable IterableHelper.FailureHandler failureHandler) {
         logNotInitialized("setRead()");
         if (failureHandler != null) {
-            failureHandler.onFailure("Iterable SDK is not initialized", null);
+            IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure("Iterable SDK is not initialized"));
         }
     }
 
@@ -119,7 +119,7 @@ class EmptyInAppManager extends IterableInAppManager {
     public synchronized void removeMessage(@NonNull IterableInAppMessage message, @Nullable IterableInAppDeleteActionType source, @Nullable IterableInAppLocation clickLocation, @Nullable IterableHelper.SuccessHandler successHandler, @Nullable IterableHelper.FailureHandler failureHandler) {
         logNotInitialized("removeMessage()");
         if (failureHandler != null) {
-            failureHandler.onFailure("Iterable SDK is not initialized", null);
+            IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure("Iterable SDK is not initialized"));
         }
     }
 
