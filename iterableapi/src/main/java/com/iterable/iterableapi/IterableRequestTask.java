@@ -92,7 +92,7 @@ class IterableRequestTask implements Runnable {
                     .isPastDeadline(iterableApiRequest.getNetworkRetryStartMillis(), now)) {
                 requestDispatcher.deliverResult(() -> {
                     if (!retry || iterableApiRequest.canRetry()) {
-                        finish(retriedFailure);
+                        finish(retriedFailure, true);
                     }
                 });
                 return false;
@@ -303,9 +303,13 @@ class IterableRequestTask implements Runnable {
             } catch (IOException e) {
                 logError(iterableApiRequest, baseUrl, e);
                 // The server may already have a POST that failed after it was sent, and there's no idempotency key.
-                apiResponse = !postConnected && IterableNetworkRetryClassifier.isNetworkFailure(e)
-                        ? IterableApiResponse.networkFailure(requestResult, e.getMessage())
-                        : IterableApiResponse.failure(0, requestResult, null, e.getMessage());
+                if (!IterableNetworkRetryClassifier.isNetworkFailure(e)) {
+                    apiResponse = IterableApiResponse.failure(0, requestResult, null, e.getMessage());
+                } else if (postConnected) {
+                    apiResponse = IterableApiResponse.networkErrorAfterSend(requestResult, e.getMessage());
+                } else {
+                    apiResponse = IterableApiResponse.networkFailure(requestResult, e.getMessage());
+                }
             } catch (ArrayIndexOutOfBoundsException e) {
                 // This exception is sometimes thrown from the inside of HttpUrlConnection/OkHttp
                 logError(iterableApiRequest, baseUrl, e);
@@ -424,14 +428,14 @@ class IterableRequestTask implements Runnable {
             retryRequestWithDelay(response);
             return;
         }
-        finish(response);
+        finish(response, usedAllRetries(response));
     }
 
-    private void finish(IterableApiResponse response) {
+    private void finish(IterableApiResponse response, boolean retriesExhausted) {
         if (response.success) {
             handleSuccessResponse(response);
         } else {
-            handleErrorResponse(response);
+            handleErrorResponse(response, retriesExhausted);
         }
 
         if (iterableApiRequest.legacyCallback != null) {
@@ -450,6 +454,16 @@ class IterableRequestTask implements Runnable {
             );
         }
         return !response.success && response.responseCode >= 500 && retryCount <= MAX_RETRY_COUNT;
+    }
+
+    // Called once shouldRetry said no, so a failure the loop would retry has used up its attempts or deadline.
+    private boolean usedAllRetries(IterableApiResponse response) {
+        IterableNetworkRetryPolicy policy = iterableApiRequest.getNetworkRetryPolicy();
+        if (policy != null) {
+            return policy.isRetryEnabled()
+                    && IterableNetworkRetryClassifier.classify(response) == IterableNetworkRetryClassifier.Outcome.RETRIABLE;
+        }
+        return !response.success && response.responseCode >= 500;
     }
 
     private void retryRequestWithDelay(IterableApiResponse response) {
@@ -476,7 +490,7 @@ class IterableRequestTask implements Runnable {
         }
     }
 
-    private void handleErrorResponse(IterableApiResponse response) {
+    private void handleErrorResponse(IterableApiResponse response, boolean retriesExhausted) {
         if (iterableApiRequest.failureCallback != null) {
             JSONObject responseJson = response.responseJson;
             if (responseJson != null) {
@@ -484,7 +498,7 @@ class IterableRequestTask implements Runnable {
                     responseJson.put(IterableConstants.HTTP_STATUS_CODE, response.responseCode);
                 } catch (JSONException e) {}
             }
-            iterableApiRequest.failureCallback.onFailure(response.errorMessage, responseJson);
+            IterableFailureDelivery.deliver(iterableApiRequest.failureCallback, IterableNetworkRetryClassifier.toFailure(response, false, retriesExhausted));
         }
     }
 
@@ -722,18 +736,22 @@ class IterableApiResponse {
     final String errorMessage;
     // Only read by the network retry policy; the legacy retry loop ignores it.
     final boolean networkFailure;
+    // Any connection error or timeout, including a POST that failed after it was sent and so isn't safe to retry.
+    final boolean networkError;
 
     IterableApiResponse(boolean success, int responseCode, String responseBody, JSONObject responseJson, String errorMessage) {
-        this(success, responseCode, responseBody, responseJson, errorMessage, false);
+        this(success, responseCode, responseBody, responseJson, errorMessage, false, false);
     }
 
-    private IterableApiResponse(boolean success, int responseCode, String responseBody, JSONObject responseJson, String errorMessage, boolean networkFailure) {
+    private IterableApiResponse(boolean success, int responseCode, String responseBody, JSONObject responseJson, String errorMessage,
+                                boolean networkFailure, boolean networkError) {
         this.success = success;
         this.responseCode = responseCode;
         this.responseBody = responseBody;
         this.responseJson = responseJson;
         this.errorMessage = errorMessage;
         this.networkFailure = networkFailure;
+        this.networkError = networkError;
     }
 
     static IterableApiResponse success(int responseCode, String body, @NonNull JSONObject json) {
@@ -745,6 +763,10 @@ class IterableApiResponse {
     }
 
     static IterableApiResponse networkFailure(String body, String errorMessage) {
-        return new IterableApiResponse(false, 0, body, null, errorMessage, true);
+        return new IterableApiResponse(false, 0, body, null, errorMessage, true, true);
+    }
+
+    static IterableApiResponse networkErrorAfterSend(String body, String errorMessage) {
+        return new IterableApiResponse(false, 0, body, null, errorMessage, false, true);
     }
 }
