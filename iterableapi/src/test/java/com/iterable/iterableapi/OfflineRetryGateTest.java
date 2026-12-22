@@ -402,14 +402,20 @@ public class OfflineRetryGateTest extends BaseTest {
         }
         assertNextSendAfter(60_000);
         assertNextSendAfter(60_000);
-        List<String> warnings = new ArrayList<>();
-        for (ShadowLog.LogItem item : warnings()) {
-            if (item.msg.contains(task.id)) {
-                warnings.add(item.msg);
-            }
-        }
-        assertEquals(1, warnings.size());
-        assertTrue(warnings.get(0), warnings.get(0).contains("retry burst exhausted, retrying every 60 s"));
+        assertExhaustedWarningOnce(503);
+    }
+
+    @Test
+    public void gateOn_burstRetryFiringPastTheDeadlineThatSucceeds_logsNoWarning() throws Exception {
+        enableGate();
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+        send();
+        clockSkewMillis += 60_001 - 2_000;
+        advance(2_000);
+        assertEquals(2, server.getRequestCount());
+        assertTrue(deleted.get());
+        assertEquals(0, warnings().size());
     }
 
     @Test
@@ -423,7 +429,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertEquals("sent right away", 2, server.getRequestCount());
         assertNextSendAfter(60_000);
         assertNextSendAfter(60_000);
-        assertEquals(1, warnings().size());
+        assertExhaustedWarningOnce(503);
         verify(storage, never()).deleteTask(anyString());
     }
 
@@ -438,7 +444,7 @@ public class OfflineRetryGateTest extends BaseTest {
         assertEquals(429, lastResponse().responseCode);
         assertNextSendAfter(60_000);
         assertNextSendAfter(60_000);
-        assertExhaustedWarningOnce();
+        assertExhaustedWarningOnce(503);
     }
 
     @Test
@@ -455,7 +461,7 @@ public class OfflineRetryGateTest extends BaseTest {
         idle();
         assertEquals("sent when the token arrives", 3, server.getRequestCount());
         assertNextSendAfter(60_000);
-        assertExhaustedWarningOnce();
+        assertExhaustedWarningOnce(503);
     }
 
     @Test
@@ -477,10 +483,18 @@ public class OfflineRetryGateTest extends BaseTest {
         assertEquals(Arrays.asList(head.id, head.id, head.id, second.id), sentIds);
     }
 
-    void assertExhaustedWarningOnce() {
-        List<ShadowLog.LogItem> warnings = warnings();
-        assertEquals(1, warnings.size());
-        assertTrue(warnings.get(0).msg, warnings.get(0).msg.contains("retry burst exhausted, retrying every 60 s"));
+    void assertExhaustedWarningOnce(int responseCode) {
+        List<String> warnings = new ArrayList<>();
+        for (ShadowLog.LogItem item : warnings()) {
+            if (item.msg.contains(task.id)) {
+                warnings.add(item.msg);
+            }
+        }
+        assertEquals(warnings.toString(), 1, warnings.size());
+        String message = warnings.get(0);
+        assertTrue(message, message.contains(IterableConstants.ENDPOINT_TRACK));
+        assertTrue(message, message.contains("retry burst exhausted, retrying every 60 s"));
+        assertTrue(message, message.endsWith("response code " + responseCode));
     }
 
     @Test
