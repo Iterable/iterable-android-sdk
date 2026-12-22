@@ -247,12 +247,11 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             }
             // A late retry fire (deep sleep), the end of a 429 hold, or a runNow (a new event, or the
             // new token after a 401 pause) can land past the deadline: end the burst but still send
-            // now, so the task isn't held another 60 s.
+            // now, so the task isn't held another 60 s. The warning waits for the response code.
             if (held != null && held.burstStartMillis >= 0 && !held.burstOver
                     && new IterableNetworkRetryClassifier(retryPolicy).isPastDeadline(
                             held.burstStartMillis, requestDispatcher.elapsedRealtimeMillis())) {
                 held.burstOver = true;
-                warnOnce(task, held, "burst deadline passed");
             }
         }
 
