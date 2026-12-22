@@ -15,21 +15,22 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.IOException;
-import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.QueueDispatcher;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 
 import static com.iterable.iterableapi.IterableTestUtils.createIterableApi;
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
 import static junit.framework.Assert.assertTrue;
-import static junit.framework.Assert.fail;
 import static org.junit.Assert.assertThat;
 
 @RunWith(AndroidJUnit4.class)
@@ -41,12 +42,11 @@ public class IterableApiResponseTest {
     @Before
     public void setUp() throws IOException {
         server = new MockWebServer();
-        // Explicitly start the server to ensure it's ready
-        try {
-            server.start();
-        } catch (IllegalStateException e) {
-            // Server may already be started by url() call below, which is fine
-        }
+        // An unstubbed request gets an immediate 404 instead of blocking until the client times out.
+        QueueDispatcher dispatcher = new QueueDispatcher();
+        dispatcher.setFailFast(true);
+        server.setDispatcher(dispatcher);
+        server.start();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
         createIterableApi();
     }
@@ -69,6 +69,10 @@ public class IterableApiResponseTest {
         if (body != null) {
             response.setBody(body);
         }
+        stubResponse(response);
+    }
+
+    private void stubResponse(MockResponse response) {
         server.enqueue(response);
     }
 
@@ -132,56 +136,24 @@ public class IterableApiResponseTest {
 
     @Test
     public void testResponseCode400WithoutMessage() throws Exception {
-        String lastReason = null;
-        boolean serverReceivedRequest = false;
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            final CountDownLatch signal = new CountDownLatch(1);
-            final String[] reason = new String[1];
+        final CountDownLatch signal = new CountDownLatch(1);
+        final AtomicReference<String> reason = new AtomicReference<>();
 
-            stubAnyRequestReturningStatusCode(400, "{}");
+        stubAnyRequestReturningStatusCode(400, "{}");
 
-            IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-                @Override
-                public void onFailure(@NonNull String failureReason, @Nullable JSONObject data) {
-                    reason[0] = failureReason;
-                    signal.countDown();
-                }
-            });
-            dispatchRequest(request);
-
-            RecordedRequest recorded = server.takeRequest(5, TimeUnit.SECONDS);
-            boolean callbackFinished = signal.await(5, TimeUnit.SECONDS);
-            lastReason = reason[0];
-            if (recorded != null) {
-                serverReceivedRequest = true;
+        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
+            @Override
+            public void onFailure(@NonNull String failureReason, @Nullable JSONObject data) {
+                reason.set(failureReason);
+                signal.countDown();
             }
+        });
+        dispatchRequest(request);
 
-            if (callbackFinished && "Invalid Request".equals(lastReason)) {
-                return;
-            }
-            // Not gated on takeRequest(): the request can reach MockWebServer after its wait, and a
-            // later attempt passing would then mask an unexpected SDK result.
-            if (callbackFinished && !isEmulatorTransportTimeout(lastReason)) {
-                assertEquals("Invalid Request", lastReason);
-            }
-        }
-
-        if (isEmulatorTransportTimeout(lastReason)) {
-            fail("Emulator transport timeout: stubbed HTTP 400 was not applied before the HTTP timeout. "
-                    + "MockWebServer received the request: " + serverReceivedRequest
-                    + ". Last failure reason: " + lastReason);
-        }
-        fail("MockWebServer received the request but the SDK did not report Invalid Request. Last failure reason: " + lastReason);
+        assertNotNull("MockWebServer received the request", server.takeRequest(5, TimeUnit.SECONDS));
+        assertTrue("onFailure is called", signal.await(5, TimeUnit.SECONDS));
+        assertEquals("Invalid Request", reason.get());
     }
-
-    private static boolean isEmulatorTransportTimeout(String reason) {
-        if (reason == null) {
-            return true;
-        }
-        String lower = reason.toLowerCase(Locale.US);
-        return lower.contains("timeout") || lower.contains("timed out") || lower.contains("failed to connect");
-    }
-
 
     @Test
     public void testResponseCode400WithMessage() throws Exception {
@@ -308,16 +280,19 @@ public class IterableApiResponseTest {
 
     @Test
     public void testResponseCode500() throws Exception {
-        for (int i = 0; i < 5; i++) {
-            stubAnyRequestReturningStatusCode(500, "{}");
-        }
+        stubAnyRequestReturningStatusCode(500, "{}");
+        stubAnyRequestReturningStatusCode(500, "{}");
+        stubAnyRequestReturningStatusCode(200, "{}");
 
         IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, null);
         dispatchRequest(request);
 
-        RecordedRequest request1 = server.takeRequest(1, TimeUnit.SECONDS);
+        RecordedRequest request1 = server.takeRequest(5, TimeUnit.SECONDS);
+        assertNotNull("Initial request", request1);
         RecordedRequest request2 = server.takeRequest(5, TimeUnit.SECONDS);
         assertNotNull("Retries after 500 status code", request2);
+        RecordedRequest request3 = server.takeRequest(5, TimeUnit.SECONDS);
+        assertNotNull("Retry chain ends on the 200", request3);
     }
 
     @Test
@@ -342,13 +317,14 @@ public class IterableApiResponseTest {
     @Test
     public void testConnectionError() throws Exception {
         final CountDownLatch signal = new CountDownLatch(1);
+        final AtomicReference<String> failureReason = new AtomicReference<>();
 
-        MockResponse response = new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY);
-        server.enqueue(response);
+        stubResponse(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY));
 
         IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
             @Override
             public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+                failureReason.set(reason);
                 signal.countDown();
             }
         });
@@ -356,6 +332,7 @@ public class IterableApiResponseTest {
 
         server.takeRequest(1, TimeUnit.SECONDS);
         assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertFalse("Socket policy is applied", failureReason.get().contains("No data received"));
     }
 
     private void dispatchRequest(IterableApiRequest request) {
