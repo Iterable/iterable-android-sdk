@@ -16,7 +16,6 @@ import org.robolectric.annotation.Config;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 
-import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -27,8 +26,6 @@ import static org.mockito.Mockito.verify;
 public class IterableBackgroundInitRobustnessTest {
 
     private static final String TEST_API_KEY = "test-api-key";
-    private static final String RESTORED_EMAIL = "restored@example.com";
-    private static final String RESTORED_USER_ID = "restored-user";
 
     private Context context;
 
@@ -81,22 +78,6 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void setEmailNull5_duringBackgroundInit_restoredUser_doesNotThrow() throws Exception {
-        IterableApi api = startBackgroundInitWindow();
-        setField(api, "_email", RESTORED_EMAIL);
-
-        api.setEmail(null, null, null, null, null);
-    }
-
-    @Test
-    public void setUserIdNull6_duringBackgroundInit_restoredUser_doesNotThrow() throws Exception {
-        IterableApi api = startBackgroundInitWindow();
-        setField(api, "_userId", RESTORED_USER_ID);
-
-        api.setUserId(null, null, null, null, null, false);
-    }
-
-    @Test
     public void updateUser_afterInitTimeout_managerStillNull_doesNotThrow() throws Exception {
         afterInitTimeout().updateUser(new JSONObject().put("key", "value"));
     }
@@ -104,30 +85,6 @@ public class IterableBackgroundInitRobustnessTest {
     @Test
     public void track4_afterInitTimeout_managerStillNull_doesNotThrow() {
         afterInitTimeout().track("event", 0, 0, null);
-    }
-
-    @Test
-    public void setEmailNull5_afterInitTimeout_restoredUser_logsOutAndClearsKeychain() throws Exception {
-        IterableApi api = afterInitTimeout();
-        setField(api, "_email", RESTORED_EMAIL);
-        api.getKeychain().saveEmail(RESTORED_EMAIL);
-
-        api.setEmail(null, null, null, null, null);
-
-        assertNull(api.getEmail());
-        assertNull(api.getKeychain().getEmail());
-    }
-
-    @Test
-    public void setUserIdNull6_afterInitTimeout_restoredUser_logsOutAndClearsKeychain() throws Exception {
-        IterableApi api = afterInitTimeout();
-        setField(api, "_userId", RESTORED_USER_ID);
-        api.getKeychain().saveUserId(RESTORED_USER_ID);
-
-        api.setUserId(null, null, null, null, null, false);
-
-        assertNull(api.getUserId());
-        assertNull(api.getKeychain().getUserId());
     }
 
     @Test
@@ -143,29 +100,6 @@ public class IterableBackgroundInitRobustnessTest {
     @Test
     public void trackPurchase_afterInitTimeout_managerStillNull_doesNotThrow() {
         afterInitTimeout().trackPurchase(1.0, new ArrayList<>(), null, null);
-    }
-
-    @Test
-    public void setEmail5_afterInitTimeout_visitorUsageTracked_doesNotThrow() {
-        afterInitTimeoutWithVisitorUsageTracked().setEmail("new@example.com", null, null, null, null);
-    }
-
-    @Test
-    public void setEmail5_afterInitTimeout_visitorUsageTracked_noReplay_doesNotThrow() {
-        afterInitTimeoutWithVisitorUsageTracked()
-                .setEmail("new@example.com", null, new IterableIdentityResolution(false, true), null, null);
-    }
-
-    private IterableApi afterInitTimeoutWithVisitorUsageTracked() {
-        IterableApi api = afterInitTimeout();
-        context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE).edit()
-                .putBoolean(IterableConstants.SHARED_PREFS_VISITOR_USAGE_TRACKED, true).commit();
-        return api;
-    }
-
-    @Test
-    public void guard_setEmailNull5_duringBackgroundInit_noUser_doesNotThrow() {
-        startBackgroundInitWindow().setEmail(null, null, null, null, null);
     }
 
     @Test

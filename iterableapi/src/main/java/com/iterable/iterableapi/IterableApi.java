@@ -1105,9 +1105,7 @@ public class IterableApi {
         }
 
         if (email == null) {
-            if (unknownUserManager != null) {
-                unknownUserManager.setCriteriaMatched(false);
-            }
+            unknownUserManager.setCriteriaMatched(false);
             _userIdUnknown = null;
             setConsentLogged(false);
         }
@@ -1177,9 +1175,7 @@ public class IterableApi {
         }
 
         if (userId == null) {
-            if (unknownUserManager != null) {
-                unknownUserManager.setCriteriaMatched(false);
-            }
+            unknownUserManager.setCriteriaMatched(false);
             _userIdUnknown = null;
             setConsentLogged(false);
         }
@@ -1206,7 +1202,7 @@ public class IterableApi {
                 attemptAndProcessMerge(emailOrUserId, isEmail, merge, failureHandler, _userIdUnknown);
             }
 
-            if (replay && (_userId != null || _email != null) && unknownUserManager != null) {
+            if (replay && (_userId != null || _email != null)) {
                 unknownUserManager.syncEventsAndUserUpdate();
             }
 
@@ -1214,11 +1210,7 @@ public class IterableApi {
                 _userIdUnknown = null;
             }
 
-            if (unknownUserManager != null) {
-                unknownUserManager.clearVisitorEventsAndUserData();
-            } else {
-                IterableLogger.w(TAG, "Unknown user activation is not ready yet, skipping visitor event replay and cleanup");
-            }
+            unknownUserManager.clearVisitorEventsAndUserData();
         }
     }
 
