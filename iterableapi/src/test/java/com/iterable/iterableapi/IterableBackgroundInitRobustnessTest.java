@@ -257,6 +257,30 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
+    public void guard_unknownUserActivationOff_noUser_managerNotReady_dropsWithoutWarning() throws Exception {
+        IterableApi api = afterInitTimeout();
+        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(false).setLogLevel(Log.WARN).build();
+
+        callAllUnknownUserSites(withUnknownUserManager(api, null));
+
+        verifyNoInteractions(apiClient);
+        assertFalse(ShadowLog.getLogsForTag("IterableApi").stream().anyMatch(item -> item.msg.contains(DROP_WARNING)));
+    }
+
+    @Test
+    public void guard_unknownUserIdOnly_managerNotReady_callsAreSent() throws Exception {
+        IterableApi api = afterInitTimeout();
+        setField(api, "_userIdUnknown", "unknown-user-id");
+
+        callAllUnknownUserSites(withUnknownUserManager(api, null));
+
+        verify(apiClient).updateUser(any(), eq(false));
+        verify(apiClient).track("event", 1, 2, null);
+        verify(apiClient).updateCart(any());
+        verify(apiClient).trackPurchase(eq(1.0), any(), isNull(), isNull());
+    }
+
+    @Test
     public void guard_updateCart_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
         List<CommerceItem> items = new ArrayList<>();
 
