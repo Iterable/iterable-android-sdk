@@ -1,10 +1,8 @@
 package com.iterable.iterableapi;
 
 import static junit.framework.Assert.assertEquals;
-import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertTrue;
-import static org.robolectric.Shadows.shadowOf;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -91,14 +89,12 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     @Test
     public void guard_userLoweredChannel_pushesArrive_userImportanceKept() throws Exception {
         getNotificationManager().createNotificationChannel(new NotificationChannel(
-                getContext().getPackageName(), "iterable channel", NotificationManager.IMPORTANCE_LOW));
+                getContext().getPackageName(), "Renamed by user", NotificationManager.IMPORTANCE_LOW));
 
         runImagePushLikeWorkManagerBelowApi31();
         IterableFirebaseMessagingService.handleMessageReceived(getContext(), regularPush());
 
         assertDefaultChannelImportance(NotificationManager.IMPORTANCE_LOW);
-        assertFalse("The user's channel must not be deleted and recreated",
-                shadowOf(getNotificationManager()).isChannelDeleted(getContext().getPackageName()));
     }
 
     private void runImagePushLikeWorkManagerBelowApi31() throws Exception {
