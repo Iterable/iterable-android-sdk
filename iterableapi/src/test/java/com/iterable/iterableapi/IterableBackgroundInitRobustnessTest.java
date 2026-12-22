@@ -19,6 +19,8 @@ import org.robolectric.shadows.ShadowLog;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -31,7 +33,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -71,6 +73,8 @@ public class IterableBackgroundInitRobustnessTest {
         api._apiKey = TEST_API_KEY;
         api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(true).setLogLevel(Log.WARN).build();
         api.apiClient = apiClient;
+        context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE).edit()
+                .putBoolean(IterableConstants.SHARED_PREFS_VISITOR_USAGE_TRACKED, true).commit();
         IterableBackgroundInitializer.simulateInitializingState();
         return api;
     }
@@ -117,6 +121,12 @@ public class IterableBackgroundInitRobustnessTest {
         verifyNoInteractions(manager);
     }
 
+    private static void waitForPushExecutor() throws InterruptedException {
+        CountDownLatch drained = new CountDownLatch(1);
+        IterableExecutors.push().execute(drained::countDown);
+        assertTrue(drained.await(5, TimeUnit.SECONDS));
+    }
+
     private void assertDroppedWithWarning() {
         verifyNoInteractions(apiClient);
         SharedPreferences prefs = context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE);
@@ -161,7 +171,7 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void updateUser_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
+    public void guard_updateUser_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
         JSONObject dataFields = new JSONObject().put("key", "value");
 
         loggedIn(startBackgroundInitWindow()).updateUser(dataFields);
@@ -170,22 +180,23 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void track4_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
+    public void guard_track4_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
         loggedIn(startBackgroundInitWindow()).track("event", 1, 2, null);
 
         verify(apiClient).track("event", 1, 2, null);
     }
 
     @Test
-    public void registerDeviceToken_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+    public void guard_registerDeviceToken_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
         loggedIn(afterInitTimeout()).registerDeviceToken("fcm-token");
+        waitForPushExecutor();
 
-        verify(apiClient, timeout(2000)).registerDeviceToken(eq(TEST_EMAIL), isNull(), isNull(), any(), eq("fcm-token"),
+        verify(apiClient, times(1)).registerDeviceToken(eq(TEST_EMAIL), isNull(), isNull(), any(), eq("fcm-token"),
                 isNull(), anyMap(), any(), any());
     }
 
     @Test
-    public void updateCart_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+    public void guard_updateCart_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
         List<CommerceItem> items = new ArrayList<>();
 
         loggedIn(afterInitTimeout()).updateCart(items);
@@ -194,7 +205,7 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void trackPurchase_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+    public void guard_trackPurchase_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
         List<CommerceItem> items = new ArrayList<>();
 
         loggedIn(afterInitTimeout()).trackPurchase(1.0, items, null, null);
@@ -210,12 +221,19 @@ public class IterableBackgroundInitRobustnessTest {
         UnknownUserManager manager = mock(UnknownUserManager.class);
         setField(api, "unknownUserManager", manager);
         JSONObject dataFields = new JSONObject().put("key", "value");
+        List<CommerceItem> items = new ArrayList<>();
 
         api.updateUser(dataFields);
         api.track("event", 0, 0, null);
+        api.updateCart(items);
+        api.trackPurchase(1.0, items, null, null);
+        api.registerDeviceToken("fcm-token");
 
         verify(manager).trackUnknownUpdateUser(dataFields);
         verify(manager).trackUnknownEvent(eq("event"), any());
+        verify(manager).trackUnknownUpdateCart(items);
+        verify(manager).trackUnknownPurchaseEvent(1.0, items, null);
+        verify(manager).trackUnknownTokenRegistration("fcm-token");
     }
 
     @Test
