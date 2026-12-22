@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -232,13 +233,14 @@ public class IterableBackgroundInitRobustnessTest {
     @Test
     public void guard_unknownUserActivationOff_noUser_callsAreNotCachedOrSent() throws Exception {
         IterableApi api = afterInitTimeout();
-        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(false).build();
+        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(false).setLogLevel(Log.WARN).build();
         UnknownUserManager manager = mock(UnknownUserManager.class);
 
         callAllUnknownUserSites(withUnknownUserManager(api, manager));
 
         verifyNoInteractions(manager);
         verifyNoInteractions(apiClient);
+        assertFalse(ShadowLog.getLogsForTag("IterableApi").stream().anyMatch(item -> item.msg.contains(DROP_WARNING)));
     }
 
     @Test
@@ -254,6 +256,7 @@ public class IterableBackgroundInitRobustnessTest {
         verify(apiClient).track("event", 1, 2, null);
         verify(apiClient).updateCart(any());
         verify(apiClient).trackPurchase(eq(1.0), any(), isNull(), isNull());
+        verify(apiClient, never()).registerDeviceToken(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -278,6 +281,7 @@ public class IterableBackgroundInitRobustnessTest {
         verify(apiClient).track("event", 1, 2, null);
         verify(apiClient).updateCart(any());
         verify(apiClient).trackPurchase(eq(1.0), any(), isNull(), isNull());
+        verify(apiClient, never()).registerDeviceToken(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
