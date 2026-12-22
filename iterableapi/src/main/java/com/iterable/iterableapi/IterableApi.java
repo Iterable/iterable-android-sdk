@@ -699,7 +699,7 @@ public class IterableApi {
             return false;
         }
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
+            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
                 unknownUserManager.trackUnknownTokenRegistration(deviceToken);
             }
             return false;
@@ -1105,7 +1105,9 @@ public class IterableApi {
         }
 
         if (email == null) {
-            unknownUserManager.setCriteriaMatched(false);
+            if (unknownUserManager != null) {
+                unknownUserManager.setCriteriaMatched(false);
+            }
             _userIdUnknown = null;
             setConsentLogged(false);
         }
@@ -1175,7 +1177,9 @@ public class IterableApi {
         }
 
         if (userId == null) {
-            unknownUserManager.setCriteriaMatched(false);
+            if (unknownUserManager != null) {
+                unknownUserManager.setCriteriaMatched(false);
+            }
             _userIdUnknown = null;
             setConsentLogged(false);
         }
@@ -1202,7 +1206,7 @@ public class IterableApi {
                 attemptAndProcessMerge(emailOrUserId, isEmail, merge, failureHandler, _userIdUnknown);
             }
 
-            if (replay && (_userId != null || _email != null)) {
+            if (replay && (_userId != null || _email != null) && unknownUserManager != null) {
                 unknownUserManager.syncEventsAndUserUpdate();
             }
 
@@ -1210,7 +1214,11 @@ public class IterableApi {
                 _userIdUnknown = null;
             }
 
-            unknownUserManager.clearVisitorEventsAndUserData();
+            if (unknownUserManager != null) {
+                unknownUserManager.clearVisitorEventsAndUserData();
+            } else {
+                IterableLogger.w(TAG, "Unknown user activation is not ready yet, skipping visitor event replay and cleanup");
+            }
         }
     }
 
@@ -1514,7 +1522,7 @@ public class IterableApi {
     public void track(@NonNull String eventName, int campaignId, int templateId, @Nullable JSONObject dataFields) {
         IterableLogger.printInfo();
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
+            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
                 unknownUserManager.trackUnknownEvent(eventName, dataFields);
             }
             return;
@@ -1530,7 +1538,7 @@ public class IterableApi {
     public void updateCart(@NonNull List<CommerceItem> items) {
         queueOrExecute(() -> {
             if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation) {
+                if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
                     unknownUserManager.trackUnknownUpdateCart(items);
                 }
                 return;
@@ -1569,7 +1577,7 @@ public class IterableApi {
     public void trackPurchase(double total, @NonNull List<CommerceItem> items, @Nullable JSONObject dataFields, @Nullable IterableAttributionInfo attributionInfo) {
         queueOrExecute(() -> {
             if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation) {
+                if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
                     unknownUserManager.trackUnknownPurchaseEvent(total, items, dataFields);
                 }
                 return;
@@ -1648,7 +1656,7 @@ public class IterableApi {
      */
     public void updateUser(@NonNull JSONObject dataFields, Boolean mergeNestedObjects) {
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
+            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
                 unknownUserManager.trackUnknownUpdateUser(dataFields);
             }
             return;
