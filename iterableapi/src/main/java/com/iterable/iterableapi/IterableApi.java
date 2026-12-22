@@ -48,7 +48,7 @@ public class IterableApi {
             IterableRequestDispatchers.sdk(), remoteRetryConfig, () -> config.networkRetryPolicy);
     final ApiEndpointClassification apiEndpointClassification = new ApiEndpointClassification();
     private static final UnknownUserMerge unknownUserMerge = new UnknownUserMerge();
-    private @Nullable UnknownUserManager unknownUserManager;
+    private volatile @Nullable UnknownUserManager unknownUserManager;
     private @Nullable IterableInAppManager inAppManager;
     private @Nullable IterableEmbeddedManager embeddedManager;
     private final IterableInAppManager emptyInAppManager = new EmptyInAppManager();
@@ -694,13 +694,21 @@ public class IterableApi {
             executor.execute(() -> registerDeviceToken(email, userId, authToken, applicationName, deviceToken, null, deviceAttributes));
         }
     }
+    private void withUnknownUserManager(@NonNull UnknownUserManager.Action action) {
+        UnknownUserManager manager = unknownUserManager;
+        if (manager == null) {
+            IterableLogger.w(TAG, "Unknown user activation is not ready yet, dropping unknown user data");
+            return;
+        }
+        action.run(manager);
+    }
     private boolean shouldSubmitDeviceTokenRegistration(@Nullable String deviceToken) {
         if (deviceToken == null) {
             return false;
         }
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
-                unknownUserManager.trackUnknownTokenRegistration(deviceToken);
+            if (sharedInstance.config.enableUnknownUserActivation) {
+                withUnknownUserManager(manager -> manager.trackUnknownTokenRegistration(deviceToken));
             }
             return false;
         }
@@ -1514,8 +1522,8 @@ public class IterableApi {
     public void track(@NonNull String eventName, int campaignId, int templateId, @Nullable JSONObject dataFields) {
         IterableLogger.printInfo();
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
-                unknownUserManager.trackUnknownEvent(eventName, dataFields);
+            if (sharedInstance.config.enableUnknownUserActivation) {
+                withUnknownUserManager(manager -> manager.trackUnknownEvent(eventName, dataFields));
             }
             return;
         }
@@ -1530,8 +1538,8 @@ public class IterableApi {
     public void updateCart(@NonNull List<CommerceItem> items) {
         queueOrExecute(() -> {
             if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
-                    unknownUserManager.trackUnknownUpdateCart(items);
+                if (sharedInstance.config.enableUnknownUserActivation) {
+                    withUnknownUserManager(manager -> manager.trackUnknownUpdateCart(items));
                 }
                 return;
             }
@@ -1569,8 +1577,8 @@ public class IterableApi {
     public void trackPurchase(double total, @NonNull List<CommerceItem> items, @Nullable JSONObject dataFields, @Nullable IterableAttributionInfo attributionInfo) {
         queueOrExecute(() -> {
             if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
-                    unknownUserManager.trackUnknownPurchaseEvent(total, items, dataFields);
+                if (sharedInstance.config.enableUnknownUserActivation) {
+                    withUnknownUserManager(manager -> manager.trackUnknownPurchaseEvent(total, items, dataFields));
                 }
                 return;
             }
@@ -1648,8 +1656,8 @@ public class IterableApi {
      */
     public void updateUser(@NonNull JSONObject dataFields, Boolean mergeNestedObjects) {
         if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation && unknownUserManager != null) {
-                unknownUserManager.trackUnknownUpdateUser(dataFields);
+            if (sharedInstance.config.enableUnknownUserActivation) {
+                withUnknownUserManager(manager -> manager.trackUnknownUpdateUser(dataFields));
             }
             return;
         }

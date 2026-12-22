@@ -1,6 +1,8 @@
 package com.iterable.iterableapi;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -12,27 +14,40 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.List;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @Config(sdk = 21)
 @RunWith(RobolectricTestRunner.class)
 public class IterableBackgroundInitRobustnessTest {
 
     private static final String TEST_API_KEY = "test-api-key";
+    private static final String TEST_EMAIL = "user@example.com";
+    private static final String DROP_WARNING = "Unknown user activation is not ready yet, dropping unknown user data";
 
     private Context context;
+    private IterableApiClient apiClient;
 
     @Before
     public void setUp() {
         context = ApplicationProvider.getApplicationContext();
         IterableTestUtils.resetIterableApi();
+        apiClient = mock(IterableApiClient.class);
+        ShadowLog.clear();
     }
 
     @After
@@ -50,7 +65,8 @@ public class IterableBackgroundInitRobustnessTest {
         IterableApi api = IterableApi.sharedInstance;
         api._applicationContext = context;
         api._apiKey = TEST_API_KEY;
-        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(true).build();
+        api.config = new IterableConfig.Builder().setEnableUnknownUserActivation(true).setLogLevel(Log.WARN).build();
+        api.apiClient = apiClient;
         IterableBackgroundInitializer.simulateInitializingState();
         return api;
     }
@@ -61,45 +77,100 @@ public class IterableBackgroundInitRobustnessTest {
         return api;
     }
 
+    private static IterableApi loggedIn(IterableApi api) throws Exception {
+        setField(api, "_email", TEST_EMAIL);
+        return api;
+    }
+
     private static void setField(IterableApi api, String name, Object value) throws Exception {
         Field field = IterableApi.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(api, value);
     }
 
+    private void assertDroppedWithWarning() {
+        verifyNoInteractions(apiClient);
+        SharedPreferences prefs = context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE);
+        assertFalse(prefs.contains(IterableConstants.SHARED_PREFS_EVENT_LIST_KEY));
+        assertFalse(prefs.contains(IterableConstants.SHARED_PREFS_USER_UPDATE_OBJECT_KEY));
+        assertTrue(ShadowLog.getLogsForTag("IterableApi").stream().anyMatch(item -> item.msg.contains(DROP_WARNING)));
+    }
+
     @Test
-    public void updateUser_duringBackgroundInit_noUser_doesNotThrow() throws Exception {
+    public void updateUser_duringBackgroundInit_noUser_dropsWithWarning() throws Exception {
         startBackgroundInitWindow().updateUser(new JSONObject().put("key", "value"));
+
+        assertDroppedWithWarning();
     }
 
     @Test
-    public void track4_duringBackgroundInit_noUser_doesNotThrow() {
+    public void track4_duringBackgroundInit_noUser_dropsWithWarning() {
         startBackgroundInitWindow().track("event", 0, 0, null);
+
+        assertDroppedWithWarning();
     }
 
     @Test
-    public void updateUser_afterInitTimeout_managerStillNull_doesNotThrow() throws Exception {
-        afterInitTimeout().updateUser(new JSONObject().put("key", "value"));
-    }
-
-    @Test
-    public void track4_afterInitTimeout_managerStillNull_doesNotThrow() {
-        afterInitTimeout().track("event", 0, 0, null);
-    }
-
-    @Test
-    public void registerDeviceToken_afterInitTimeout_noUser_doesNotThrow() {
+    public void registerDeviceToken_afterInitTimeout_noUser_dropsWithWarning() {
         afterInitTimeout().registerDeviceToken("fcm-token");
+
+        assertDroppedWithWarning();
     }
 
     @Test
-    public void updateCart_afterInitTimeout_managerStillNull_doesNotThrow() {
+    public void updateCart_afterInitTimeout_noUser_dropsWithWarning() {
         afterInitTimeout().updateCart(new ArrayList<>());
+
+        assertDroppedWithWarning();
     }
 
     @Test
-    public void trackPurchase_afterInitTimeout_managerStillNull_doesNotThrow() {
+    public void trackPurchase_afterInitTimeout_noUser_dropsWithWarning() {
         afterInitTimeout().trackPurchase(1.0, new ArrayList<>(), null, null);
+
+        assertDroppedWithWarning();
+    }
+
+    @Test
+    public void updateUser_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
+        JSONObject dataFields = new JSONObject().put("key", "value");
+
+        loggedIn(startBackgroundInitWindow()).updateUser(dataFields);
+
+        verify(apiClient).updateUser(dataFields, false);
+    }
+
+    @Test
+    public void track4_duringBackgroundInit_loggedIn_sendsRequest() throws Exception {
+        loggedIn(startBackgroundInitWindow()).track("event", 1, 2, null);
+
+        verify(apiClient).track("event", 1, 2, null);
+    }
+
+    @Test
+    public void registerDeviceToken_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+        loggedIn(afterInitTimeout()).registerDeviceToken("fcm-token");
+
+        verify(apiClient, timeout(2000)).registerDeviceToken(eq(TEST_EMAIL), isNull(), isNull(), any(), eq("fcm-token"),
+                isNull(), anyMap(), any(), any());
+    }
+
+    @Test
+    public void updateCart_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+        List<CommerceItem> items = new ArrayList<>();
+
+        loggedIn(afterInitTimeout()).updateCart(items);
+
+        verify(apiClient).updateCart(items);
+    }
+
+    @Test
+    public void trackPurchase_afterInitTimeout_loggedIn_sendsRequest() throws Exception {
+        List<CommerceItem> items = new ArrayList<>();
+
+        loggedIn(afterInitTimeout()).trackPurchase(1.0, items, null, null);
+
+        verify(apiClient).trackPurchase(1.0, items, null, null);
     }
 
     @Test

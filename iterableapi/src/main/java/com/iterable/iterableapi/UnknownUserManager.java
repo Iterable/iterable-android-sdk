@@ -26,6 +26,10 @@ import java.util.UUID;
 
 public class UnknownUserManager implements IterableActivityMonitor.AppStateCallback {
 
+    interface Action {
+        void run(@NonNull UnknownUserManager manager);
+    }
+
     private static final String TAG = "UnknownUserManager";
     private IterableApi iterableApi = IterableApi.sharedInstance;
     private final IterableActivityMonitor activityMonitor;
