@@ -694,25 +694,27 @@ public class IterableApi {
             executor.execute(() -> registerDeviceToken(email, userId, authToken, applicationName, deviceToken, null, deviceAttributes));
         }
     }
-    private void withUnknownUserManager(@NonNull UnknownUserManager.Action action) {
+    private boolean handledAsUnknownUser(@NonNull UnknownUserManager.Action action) {
+        // Read before the identity check: a non-null manager means initialize has already restored the stored user.
         UnknownUserManager manager = unknownUserManager;
-        if (manager == null) {
-            IterableLogger.w(TAG, "Unknown user activation is not ready yet, dropping unknown user data");
-            return;
+        if (checkSDKInitialization() || _userIdUnknown != null) {
+            return false;
         }
-        action.run(manager);
+        if (!sharedInstance.config.enableUnknownUserActivation) {
+            return true;
+        }
+        if (manager == null) {
+            IterableLogger.w(TAG, "No user is loaded yet and unknown user activation is not ready, dropping this call");
+        } else {
+            action.run(manager);
+        }
+        return true;
     }
     private boolean shouldSubmitDeviceTokenRegistration(@Nullable String deviceToken) {
         if (deviceToken == null) {
             return false;
         }
-        if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
-                withUnknownUserManager(manager -> manager.trackUnknownTokenRegistration(deviceToken));
-            }
-            return false;
-        }
-        return true;
+        return !handledAsUnknownUser(manager -> manager.trackUnknownTokenRegistration(deviceToken));
     }
     protected void disableToken(@Nullable String email, @Nullable String userId, @NonNull String token) {
         disableToken(email, userId, null, token, null, null);
@@ -1521,10 +1523,7 @@ public class IterableApi {
      */
     public void track(@NonNull String eventName, int campaignId, int templateId, @Nullable JSONObject dataFields) {
         IterableLogger.printInfo();
-        if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
-                withUnknownUserManager(manager -> manager.trackUnknownEvent(eventName, dataFields));
-            }
+        if (handledAsUnknownUser(manager -> manager.trackUnknownEvent(eventName, dataFields))) {
             return;
         }
 
@@ -1537,10 +1536,7 @@ public class IterableApi {
      */
     public void updateCart(@NonNull List<CommerceItem> items) {
         queueOrExecute(() -> {
-            if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation) {
-                    withUnknownUserManager(manager -> manager.trackUnknownUpdateCart(items));
-                }
+            if (handledAsUnknownUser(manager -> manager.trackUnknownUpdateCart(items))) {
                 return;
             }
 
@@ -1576,10 +1572,7 @@ public class IterableApi {
      */
     public void trackPurchase(double total, @NonNull List<CommerceItem> items, @Nullable JSONObject dataFields, @Nullable IterableAttributionInfo attributionInfo) {
         queueOrExecute(() -> {
-            if (!checkSDKInitialization() && _userIdUnknown == null) {
-                if (sharedInstance.config.enableUnknownUserActivation) {
-                    withUnknownUserManager(manager -> manager.trackUnknownPurchaseEvent(total, items, dataFields));
-                }
+            if (handledAsUnknownUser(manager -> manager.trackUnknownPurchaseEvent(total, items, dataFields))) {
                 return;
             }
 
@@ -1655,10 +1648,7 @@ public class IterableApi {
      * @param mergeNestedObjects
      */
     public void updateUser(@NonNull JSONObject dataFields, Boolean mergeNestedObjects) {
-        if (!checkSDKInitialization() && _userIdUnknown == null) {
-            if (sharedInstance.config.enableUnknownUserActivation) {
-                withUnknownUserManager(manager -> manager.trackUnknownUpdateUser(dataFields));
-            }
+        if (handledAsUnknownUser(manager -> manager.trackUnknownUpdateUser(dataFields))) {
             return;
         }
 
