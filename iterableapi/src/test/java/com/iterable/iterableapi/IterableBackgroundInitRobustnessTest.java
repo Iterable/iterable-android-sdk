@@ -14,6 +14,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -132,6 +133,34 @@ public class IterableBackgroundInitRobustnessTest {
     @Test
     public void registerDeviceToken_afterInitTimeout_noUser_doesNotThrow() {
         afterInitTimeout().registerDeviceToken("fcm-token");
+    }
+
+    @Test
+    public void updateCart_afterInitTimeout_managerStillNull_doesNotThrow() {
+        afterInitTimeout().updateCart(new ArrayList<>());
+    }
+
+    @Test
+    public void trackPurchase_afterInitTimeout_managerStillNull_doesNotThrow() {
+        afterInitTimeout().trackPurchase(1.0, new ArrayList<>(), null, null);
+    }
+
+    @Test
+    public void setEmail5_afterInitTimeout_visitorUsageTracked_doesNotThrow() {
+        afterInitTimeoutWithVisitorUsageTracked().setEmail("new@example.com", null, null, null, null);
+    }
+
+    @Test
+    public void setEmail5_afterInitTimeout_visitorUsageTracked_noReplay_doesNotThrow() {
+        afterInitTimeoutWithVisitorUsageTracked()
+                .setEmail("new@example.com", null, new IterableIdentityResolution(false, true), null, null);
+    }
+
+    private IterableApi afterInitTimeoutWithVisitorUsageTracked() {
+        IterableApi api = afterInitTimeout();
+        context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE).edit()
+                .putBoolean(IterableConstants.SHARED_PREFS_VISITOR_USAGE_TRACKED, true).commit();
+        return api;
     }
 
     @Test
