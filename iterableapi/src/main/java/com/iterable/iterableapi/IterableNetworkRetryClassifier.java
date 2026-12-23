@@ -46,6 +46,36 @@ class IterableNetworkRetryClassifier {
         return classify(code, response.responseJson);
     }
 
+    enum OfflineAction {
+        SUCCESS,
+        DELETE,
+        KEEP_BURST,
+        KEEP_NO_BURST,
+        PAUSE
+    }
+
+    // Only for the retry gate on, which implies autoRetry, so any 401 pauses. Codes that aren't a clear client
+    // error stay queued, since a failure like a captive portal hits every task and would otherwise drain the queue.
+    @NonNull
+    static OfflineAction classifyOffline(@NonNull IterableApiResponse response) {
+        if (response.success) {
+            return OfflineAction.SUCCESS;
+        }
+        int code = response.responseCode;
+        if (code == 401) {
+            return OfflineAction.PAUSE;
+        }
+        if (classify(response) == Outcome.RETRIABLE) {
+            return OfflineAction.KEEP_BURST;
+        }
+        boolean failed2xx = code >= 200 && code < 300;
+        boolean clientError = code >= 400 && code < 500 && code != 429;
+        if (failed2xx || clientError) {
+            return OfflineAction.DELETE;
+        }
+        return OfflineAction.KEEP_NO_BURST;
+    }
+
     // A 0 code is treated as a connection error or timeout; classify(IterableApiResponse) filters out other code-0 failures.
     @NonNull
     static Outcome classify(int responseCode, @Nullable JSONObject json) {
@@ -59,6 +89,40 @@ class IterableNetworkRetryClassifier {
             return Outcome.AUTH;
         }
         return Outcome.TERMINAL;
+    }
+
+    // A JWT 401 is always reported as retriable since the SDK may refresh the token and re-send, though that isn't guaranteed.
+    @NonNull
+    static IterableResponseObject.Failure toFailure(@NonNull IterableApiResponse response, boolean willRetry, boolean retriesExhausted) {
+        IterableResponseObject.Category category = categoryOf(response);
+        Integer status = response.responseCode > 0 ? response.responseCode : null;
+        Object code = response.responseJson != null ? response.responseJson.opt("code") : null;
+        String iterableCode = code instanceof String ? (String) code : null;
+        if (willRetry || category == IterableResponseObject.Category.AUTH) {
+            return new IterableResponseObject.RetriableFailure(response.errorMessage, status, response.responseJson, iterableCode, category);
+        }
+        return new IterableResponseObject.TerminalFailure(response.errorMessage, status, response.responseJson, iterableCode, category, retriesExhausted);
+    }
+
+    @NonNull
+    private static IterableResponseObject.Category categoryOf(@NonNull IterableApiResponse response) {
+        int code = response.responseCode;
+        if (response.networkError) {
+            return IterableResponseObject.Category.NETWORK;
+        }
+        if (code <= 0 || (code >= 200 && code < 300)) {
+            return IterableResponseObject.Category.SDK;
+        }
+        if (code == 429) {
+            return IterableResponseObject.Category.RATE_LIMITED;
+        }
+        if (classify(code, response.responseJson) == Outcome.AUTH) {
+            return IterableResponseObject.Category.AUTH;
+        }
+        if (code >= 400 && code < 500) {
+            return IterableResponseObject.Category.CLIENT_ERROR;
+        }
+        return IterableResponseObject.Category.SERVER_ERROR;
     }
 
     private static final int MAX_CAUSE_DEPTH = 8;

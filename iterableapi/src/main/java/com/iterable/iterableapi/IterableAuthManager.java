@@ -456,6 +456,14 @@ public class IterableAuthManager implements IterableActivityMonitor.AppStateCall
         return null;
     }
 
+    static boolean isUnexpired(@Nullable String encodedJWT) {
+        try {
+            return encodedJWT != null && decodedExpiration(encodedJWT) * 1000L > IterableUtil.currentTimeMillis();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static long decodedExpiration(String encodedJWT) throws Exception {
         long exp = 0;
             String[] split = encodedJWT.split("\\.");

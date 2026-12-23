@@ -22,6 +22,7 @@ import okhttp3.mockwebserver.RecordedRequest;
 import static androidx.core.app.RemoteInput.RESULTS_CLIP_LABEL;
 import static com.iterable.iterableapi.IterableTestUtils.stubAnyRequestReturningStatusCode;
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -282,7 +283,7 @@ public class IterablePushActionReceiverTest extends BaseTest {
     }
 
     @Test
-    public void testCustomActionHandlerDoesNotConsumeFailedUrlAction() throws Exception {
+    public void testFailedUrlActionIsNotRetriedOnceSDKIsInitialized() throws Exception {
         stubAnyRequestReturningStatusCode(server, 200, "{}");
         IterableApi.sharedInstance.config = new IterableConfig.Builder()
                 .setCustomActionHandler((action, actionContext) -> true)
@@ -296,7 +297,8 @@ public class IterablePushActionReceiverTest extends BaseTest {
         receiver.onReceive(ApplicationProvider.getApplicationContext(), intent);
         IterablePushNotificationUtil.processPendingAction(ApplicationProvider.getApplicationContext());
 
-        verify(actionRunnerMock, times(2)).dispatchAction(
+        assertFalse(IterablePushNotificationUtil.hasPendingAction());
+        verify(actionRunnerMock, times(1)).dispatchAction(
                 any(Context.class),
                 any(IterableAction.class),
                 eq(IterableActionSource.PUSH)

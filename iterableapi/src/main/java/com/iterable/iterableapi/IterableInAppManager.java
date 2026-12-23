@@ -277,20 +277,38 @@ public class IterableInAppManager implements IterableActivityMonitor.AppStateCal
      * <p><b>Threading:</b> Main-thread calls are synchronous. Other calls are queued, so the
      * message's read/consumed state changes after this method returns. The callback runs on main.
      *
+     * <p><b>Expiration:</b> A message whose expiration has passed, as filtered by
+     * {@link #getMessages()}, is not shown. It is left as is and the callback is not called.
+     *
      * @param message message to display
      * @param consume whether to consume the message after display
      * @param clickCallback callback for clicked links, or {@code null}
      * @param inAppLocation where the message is displayed from
      */
     public void showMessage(final @NonNull IterableInAppMessage message, final boolean consume, final @Nullable IterableHelper.IterableUrlCallback clickCallback, final @NonNull IterableInAppLocation inAppLocation) {
+        showMessage(message, consume, clickCallback, inAppLocation, false);
+    }
+
+    /**
+     * @param fromAutoDisplay when the message turns out to be expired, schedule a new display pass so
+     *                        the next pending message isn't left waiting for the next sync or foreground
+     */
+    private void showMessage(final @NonNull IterableInAppMessage message, final boolean consume, final @Nullable IterableHelper.IterableUrlCallback clickCallback, final @NonNull IterableInAppLocation inAppLocation, final boolean fromAutoDisplay) {
         // Displaying creates dialogs and registers lifecycle observers, which must happen on the main thread.
         if (Looper.myLooper() != Looper.getMainLooper()) {
             new Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override
                 public void run() {
-                    showMessage(message, consume, clickCallback, inAppLocation);
+                    showMessage(message, consume, clickCallback, inAppLocation, fromAutoDisplay);
                 }
             });
+            return;
+        }
+        if (isMessageExpired(message)) {
+            IterableLogger.d(TAG, "Not showing message " + message.getMessageId() + ": it has expired");
+            if (fromAutoDisplay) {
+                scheduleProcessing();
+            }
             return;
         }
         if (displayer.showMessage(message, inAppLocation, new IterableHelper.IterableUrlCallback() {
@@ -500,8 +518,16 @@ public class IterableInAppManager implements IterableActivityMonitor.AppStateCal
                 }
 
                 if (response == InAppResponse.SHOW) {
+                    // onNewInApp can block (the React Native handler waits up to 2 seconds for JS),
+                    // so the message may have expired since getMessages() returned it. Start a new
+                    // pass so the pause, display and interval checks run again for the next message.
+                    if (isMessageExpired(message)) {
+                        IterableLogger.d(TAG, "Skipping message " + message.getMessageId() + ": it expired during onNewInApp");
+                        scheduleProcessing();
+                        return;
+                    }
                     boolean consume = !message.isInboxMessage();
-                    showMessage(message, consume, null);
+                    showMessage(message, consume, null, IterableInAppLocation.IN_APP, true);
                     return;
                 }
             }

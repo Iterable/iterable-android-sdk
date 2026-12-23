@@ -395,14 +395,14 @@ class IterableRequestTaskTest {
         val post = IterableApiRequest.POST
         val get = IterableApiRequest.GET
         val rows = listOf(
-            IoFailureRow(post, refused, retried = true),
-            IoFailureRow(get, refused, retried = true),
-            IoFailureRow(post, "failing://connect-timeout/", retried = true),
-            IoFailureRow(post, "failing://read-timeout/", retried = false),
-            IoFailureRow(get, "failing://read-timeout/", retried = true),
-            IoFailureRow(post, "failing://dropped/", retried = false),
-            IoFailureRow(get, "failing://dropped/", retried = true),
-            IoFailureRow(post, "notaprotocol://api.iterable.com/", retried = false)
+            IoFailureRow(post, refused, retried = true, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(get, refused, retried = true, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(post, "failing://connect-timeout/", retried = true, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(post, "failing://read-timeout/", retried = false, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(get, "failing://read-timeout/", retried = true, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(post, "failing://dropped/", retried = false, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(get, "failing://dropped/", retried = true, IterableResponseObject.Category.NETWORK),
+            IoFailureRow(post, "notaprotocol://api.iterable.com/", retried = false, IterableResponseObject.Category.SDK)
         )
         val previous = System.getProperty("java.protocol.handler.pkgs")
         System.setProperty("java.protocol.handler.pkgs", com.iterable.iterableapi.testprotocol.failing.Handler.PACKAGES)
@@ -411,6 +411,7 @@ class IterableRequestTaskTest {
                 val response = execute(row.url, row.type)
                 assertEquals("$row code", 0, response.responseCode)
                 assertEquals("$row marked", row.retried, response.networkFailure)
+                assertEquals("$row network error", row.category == IterableResponseObject.Category.NETWORK, response.networkError)
                 if (row.url.startsWith("notaprotocol")) {
                     val thrown = assertThrows(MalformedURLException::class.java) { URL(row.url) }
                     assertEquals("$row message", thrown.message, response.errorMessage)
@@ -420,6 +421,7 @@ class IterableRequestTaskTest {
                 IterableRequestTask(policyRequest(type = row.type), 0, dispatcher(ManualClock().apply { now = 1_000L }, retries))
                     .handleResponse(response)
                 assertEquals("$row retried", row.retried, retries.tasks.size == 1)
+                assertEquals("$row category", row.category, IterableNetworkRetryClassifier.toFailure(response, false, false).category)
             }
         } finally {
             if (previous == null) {
@@ -430,7 +432,7 @@ class IterableRequestTaskTest {
         }
     }
 
-    private data class IoFailureRow(val type: String, val url: String, val retried: Boolean)
+    private data class IoFailureRow(val type: String, val url: String, val retried: Boolean, val category: IterableResponseObject.Category)
 
     @Test
     fun `server error after retry limit calls failure exactly once`() {

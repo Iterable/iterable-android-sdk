@@ -29,8 +29,8 @@ public class IterableApi {
 
     private static final String TAG = "IterableApi";
     Context _applicationContext; // Package-private for background initializer access
-    IterableConfig config;
-    String _apiKey; // Package-private for background initializer access
+    volatile IterableConfig config;
+    volatile String _apiKey; // Package-private for background initializer access
     private String _email;
     private String _userId;
     String _userIdUnknown;
@@ -452,12 +452,12 @@ public class IterableApi {
         if (config.authHandler != null && authToken == null) {
             IterableLogger.w(TAG, "Cannot complete user login - JWT auth enabled but no validated authToken present");
             if (_setUserFailureCallbackHandler != null) {
-                _setUserFailureCallbackHandler.onFailure("JWT authentication is enabled but no valid authToken is available", null);
+                IterableFailureDelivery.deliver(_setUserFailureCallbackHandler, IterableResponseObject.localFailure("JWT authentication is enabled but no valid authToken is available"));
                 resetCallbackHandlers();
             }
             return;
         }
-
+        IterablePushNotificationUtil.sendHeldPushOpens();
         if (config.autoPushRegistration) {
             registerForPush();
         } else if (_setUserSuccessCallbackHandler != null) {
@@ -513,7 +513,7 @@ public class IterableApi {
         }
     }
 
-    private boolean isInitialized() {
+    boolean isInitialized() {
         return _apiKey != null && (_email != null || _userId != null);
     }
 
@@ -772,15 +772,8 @@ public class IterableApi {
     private IterableHelper.FailureHandler getFailureHandler() {
         IterableHelper.FailureHandler wrappedFailureHandler = null;
         if (_setUserFailureCallbackHandler != null || (config.enableUnknownUserActivation && getVisitorUsageTracked() && config.identityResolution.getReplayOnVisitorToKnown())) {
-            final IterableHelper.FailureHandler originalFailureHandler = _setUserFailureCallbackHandler;
-            wrappedFailureHandler = (reason, data) -> {
-                trackConsentOnDeviceRegistration();
-
-                if (originalFailureHandler != null) {
-                    originalFailureHandler.onFailure(reason, data);
-                    resetCallbackHandlers();
-                }
-            };
+            wrappedFailureHandler = new SetUserFailureHandler(this::trackConsentOnDeviceRegistration,
+                    _setUserFailureCallbackHandler, this::resetCallbackHandlers);
         }
         return wrappedFailureHandler;
     }
@@ -814,6 +807,7 @@ public class IterableApi {
         sharedInstance.retrieveEmailAndUserId();
         // Requests from the pending push action below read the saved autoRetry when they are built.
         sharedInstance.remoteRetryConfig.loadSaved(context);
+        loadLastSavedConfiguration(context);
 
         // Process a pending push action before registering lifecycle callbacks so attribution
         // is set before the first onForeground(), which otherwise registers for push twice.
@@ -844,7 +838,6 @@ public class IterableApi {
             );
         }
 
-        loadLastSavedConfiguration(context);
         IterablePushNotificationUtil.processPendingAction(context);
 
         if (!sharedInstance.checkSDKInitialization()
@@ -1217,9 +1210,7 @@ public class IterableApi {
     private void attemptAndProcessMerge(@NonNull String destinationUser, boolean isEmail, boolean merge, IterableHelper.FailureHandler failureHandler, String unknownUserId) {
         unknownUserMerge.tryMergeUser(apiClient, unknownUserId, destinationUser, isEmail, merge, (mergeResult, error) -> {
             if (!(Objects.equals(mergeResult, IterableConstants.MERGE_SUCCESSFUL) || Objects.equals(mergeResult, IterableConstants.MERGE_NOTREQUIRED))) {
-                if (failureHandler != null) {
-                    failureHandler.onFailure(error, null);
-                }
+                IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure(error));
             }
         });
     }
@@ -1398,7 +1389,7 @@ public class IterableApi {
         if (message == null) {
             IterableLogger.e(TAG, "inAppConsume: message is null");
             if (failureHandler != null) {
-                failureHandler.onFailure("inAppConsume: message is null", null);
+                IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure("inAppConsume: message is null"));
             }
             return true;
         }
@@ -1608,8 +1599,8 @@ public class IterableApi {
             IterableLogger.e(TAG, "The Iterable SDK must be initialized with email or userId before " +
                     "calling updateEmail");
             if (failureHandler != null) {
-                failureHandler.onFailure("The Iterable SDK must be initialized with email or " +
-                        "userId before calling updateEmail", null);
+                IterableFailureDelivery.deliver(failureHandler, IterableResponseObject.localFailure("The Iterable SDK must be initialized with email or " +
+                        "userId before calling updateEmail"));
             }
 
             return;
