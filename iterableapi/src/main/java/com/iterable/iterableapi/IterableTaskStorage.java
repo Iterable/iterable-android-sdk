@@ -240,7 +240,11 @@ class IterableTaskStorage {
             error = cursor.getString(cursor.getColumnIndex(ERROR));
         }
         if (!cursor.isNull(cursor.getColumnIndex(TYPE))) {
-            type = IterableTaskType.valueOf(cursor.getString(cursor.getColumnIndex(TYPE)));
+            try {
+                type = IterableTaskType.valueOf(cursor.getString(cursor.getColumnIndex(TYPE)));
+            } catch (IllegalArgumentException e) {
+                IterableLogger.e(TAG, "Unknown task type for task " + id);
+            }
         }
         if (!cursor.isNull(cursor.getColumnIndex(ATTEMPTS))) {
             attempts = cursor.getInt(cursor.getColumnIndex(ATTEMPTS));
@@ -357,7 +361,9 @@ class IterableTaskStorage {
      */
     boolean deleteTask(String id) {
         if (!isDatabaseReady()) return false;
-        int numberOfEntriesDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " =?", new String[]{id});
+        int numberOfEntriesDeleted = id == null
+                ? database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " IS NULL", null)
+                : database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " =?", new String[]{id});
         IterableLogger.v(TAG, "Deleted entry - " + numberOfEntriesDeleted);
         return true;
     }

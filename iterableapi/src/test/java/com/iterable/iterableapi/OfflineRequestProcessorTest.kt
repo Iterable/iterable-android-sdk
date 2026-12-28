@@ -207,6 +207,30 @@ class OfflineRequestProcessorTest : BaseTest() {
         }
     }
 
+    @Test
+    fun `task runner reads the configured network retry policy`() {
+        val dispatcher = IterableRequestDispatcher(Runnable::run, Runnable::run) { runnable, _ -> runnable.run() }
+        val processor = OfflineRequestProcessor(context, dispatcher, dispatcher, remoteRetryConfig) { enabledPolicy }
+        try {
+            val runner: IterableTaskRunner = ReflectionHelpers.getField(processor, "taskRunner")
+            val provider: IterableApiClient.NetworkRetryPolicyProvider =
+                ReflectionHelpers.getField(runner, "networkRetryPolicyProvider")
+            assertSame(enabledPolicy, provider.networkRetryPolicy)
+        } finally {
+            processor.dispose()
+        }
+    }
+
+    @Test
+    fun `logout deletes the stored tasks and clears the runner's retry state`() {
+        val runner = mock(IterableTaskRunner::class.java)
+        val storage = mock(IterableTaskStorage::class.java)
+        OfflineRequestProcessor(taskScheduler, runner, storage, healthMonitor, immediateRequestDispatcher, remoteRetryConfig) { enabledPolicy }
+            .onLogout(context)
+        verify(storage).deleteAllTasks()
+        verify(runner).clearRetryState()
+    }
+
     private fun sendAfterFailedInsertAndGetJwt401(): MockWebServer {
         `when`(healthMonitor.canSchedule()).thenReturn(true)
         val storage = mock(IterableTaskStorage::class.java)

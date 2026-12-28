@@ -1,6 +1,8 @@
 package com.iterable.iterableapi;
 
 import android.content.Context;
+import android.os.Message;
+import android.os.MessageQueue;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -69,7 +71,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 new ApiEndpointClassification(),
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
         server = new MockWebServer();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
@@ -591,7 +594,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest request = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_DISABLE_DEVICE, new JSONObject(), "POST", null, null, null);
@@ -624,7 +628,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         when(mockTaskStorage.getNextScheduledTaskNotRequiringJwt(classification)).thenReturn(null);
@@ -651,7 +656,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest trackRequestA = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK, new JSONObject("{\"eventName\":\"A\"}"), "POST", null, null, null);
@@ -700,7 +706,8 @@ public class IterableTaskRunnerTest extends BaseTest {
                 mockHealthMonitor,
                 classification,
                 requestDispatcher,
-                remoteRetryConfig
+                remoteRetryConfig,
+                () -> IterableNetworkRetryPolicy.DEFAULT
         );
 
         IterableApiRequest trackRequest = new IterableApiRequest("apiKey", IterableConstants.ENDPOINT_TRACK, new JSONObject(), "POST", null, null, null);
@@ -733,6 +740,42 @@ public class IterableTaskRunnerTest extends BaseTest {
     }
 
     // endregion
+
+    @Test
+    public void testSchedulingRetryReplacesPendingRetry() throws Exception {
+        IterableApiRequest request = new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST", null, null, null);
+        IterableTask task = new IterableTask("testTask", IterableTaskType.API, request.toJSONObject().toString());
+        when(mockTaskStorage.getNextScheduledTask()).thenReturn(task).thenReturn(null);
+        when(mockActivityMonitor.isInForeground()).thenReturn(true);
+        when(mockNetworkConnectivityManager.isConnected()).thenReturn(true);
+        when(mockHealthMonitor.canProcess()).thenReturn(true);
+        server.enqueue(new MockResponse().setResponseCode(500).setBody("{}"));
+
+        taskRunner.onTaskCreated(null);
+        runHandlerTasks(taskRunner);
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS));
+        verify(mockTaskStorage).updateIsProcessing(task.id, false);
+        assertEquals(1, countPendingProcessMessages(taskRunner));
+
+        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry", ReflectionHelpers.ClassParameter.from(long.class, 2_000L));
+        ReflectionHelpers.callInstanceMethod(taskRunner, "scheduleRetry", ReflectionHelpers.ClassParameter.from(long.class, 60_000L));
+
+        assertEquals(1, countPendingProcessMessages(taskRunner));
+    }
+
+    private int countPendingProcessMessages(IterableTaskRunner taskRunner) {
+        int what = ReflectionHelpers.getStaticField(IterableTaskRunner.class, "OPERATION_PROCESS_TASKS");
+        MessageQueue queue = taskRunner.handler.getLooper().getQueue();
+        int count = 0;
+        Message message = ReflectionHelpers.getField(queue, "mMessages");
+        while (message != null) {
+            if (message.getTarget() == taskRunner.handler && message.what == what) {
+                count++;
+            }
+            message = ReflectionHelpers.getField(message, "next");
+        }
+        return count;
+    }
 
     private void runHandlerTasks(IterableTaskRunner taskRunner) throws InterruptedException {
         shadowOf(taskRunner.handler.getLooper()).idle();

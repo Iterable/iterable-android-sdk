@@ -59,7 +59,8 @@ class OfflineRequestProcessor implements RequestProcessor {
                 healthMonitor,
                 classification,
                 offlineRequestDispatcher,
-                remoteRetryConfig);
+                remoteRetryConfig,
+                networkRetryPolicyProvider);
         taskScheduler = new TaskScheduler(
                 taskStorage,
                 taskRunner,
@@ -140,6 +141,7 @@ class OfflineRequestProcessor implements RequestProcessor {
     @Override
     public void onLogout(Context context) {
         taskStorage.deleteAllTasks();
+        taskRunner.clearRetryState();
     }
 
     boolean isRequestOfflineCompatible(String baseUrl) {
@@ -191,14 +193,26 @@ class TaskScheduler implements IterableTaskRunner.TaskCompletedListener {
         IterableHelper.FailureHandler onFailure = failureCallbackMap.get(taskId);
         successCallbackMap.remove(taskId);
         failureCallbackMap.remove(taskId);
-        if (response.success) {
+        if (response == null) {
+            if (onFailure != null) {
+                IterableFailureDelivery.deliver(onFailure, IterableResponseObject.localFailure("Offline task could not be processed"));
+            }
+        } else if (response.success) {
             if (onSuccess != null) {
                 onSuccess.onSuccess(response.responseJson);
             }
         } else {
             if (onFailure != null) {
-                onFailure.onFailure(response.errorMessage, response.responseJson);
+                IterableFailureDelivery.deliver(onFailure, storedTaskFailure(result, response));
             }
         }
+    }
+
+    // Retriable when the runner kept the task, or for a JWT 401 that the auth path may re-send after the runner deletes it.
+    // The policy never deletes a task for running out of retries.
+    @NonNull
+    private static IterableResponseObject.Failure storedTaskFailure(IterableTaskRunner.TaskResult result,
+                                                                    @NonNull IterableApiResponse response) {
+        return IterableNetworkRetryClassifier.toFailure(response, result == IterableTaskRunner.TaskResult.RETRY, false);
     }
 }
