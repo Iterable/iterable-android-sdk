@@ -19,7 +19,6 @@ import org.junit.runner.RunWith;
 
 import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -37,7 +36,6 @@ import static com.iterable.iterableapi.IterableTestUtils.initIterableApi;
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
-import static junit.framework.Assert.assertTrue;
 import static junit.framework.Assert.fail;
 import static org.junit.Assert.assertThat;
 import static org.mockito.Mockito.mock;
@@ -268,17 +266,13 @@ public class IterableApiResponseTest {
     public void testConnectionError() throws Exception {
         stubResponse(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY));
 
-        final CountDownLatch signal = new CountDownLatch(1);
-        final IterableResponseObject.Failure[] failure = new IterableResponseObject.Failure[1];
-        dispatchRequest(postRequest(null, (IterableHelper.FailureResultHandler) result -> {
-            failure[0] = result;
-            signal.countDown();
-        }));
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(null, capture.failureResultHandler()));
 
         assertServerReceivedRequest();
-        assertTrue("onFailureResult is called", signal.await(5, TimeUnit.SECONDS));
-        assertEquals(failure[0].toString(), IterableResponseObject.Category.NETWORK, failure[0].getCategory());
-        assertNull(failure[0].getHttpStatusCode());
+        IterableResponseObject.Failure failure = capture.awaitFailureResult();
+        assertEquals(failure.toString(), IterableResponseObject.Category.NETWORK, failure.getCategory());
+        assertNull(failure.getHttpStatusCode());
         assertEquals(1, server.getRequestCount());
     }
 
@@ -312,12 +306,16 @@ public class IterableApiResponseTest {
 
         @Override
         public void onSuccess(@NonNull JSONObject data) {
-            received.add(new Callback(true, null, data));
+            received.add(new Callback(true, null, data, null));
         }
 
         @Override
         public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-            received.add(new Callback(false, reason, data));
+            received.add(new Callback(false, reason, data, null));
+        }
+
+        IterableHelper.FailureResultHandler failureResultHandler() {
+            return failure -> received.add(new Callback(false, failure.getReason(), failure.getResponseJson(), failure));
         }
 
         JSONObject awaitSuccess() throws InterruptedException {
@@ -332,6 +330,12 @@ public class IterableApiResponseTest {
             return reason;
         }
 
+        IterableResponseObject.Failure awaitFailureResult() throws InterruptedException {
+            Callback callback = expectFailure(next());
+            assertNoMoreCallbacks();
+            return callback.failureResult;
+        }
+
         JSONObject nextSuccess() throws InterruptedException {
             return expectSuccess(next());
         }
@@ -340,7 +344,7 @@ public class IterableApiResponseTest {
         JSONObject nextSuccessAfterJwtFailure() throws InterruptedException {
             Callback callback = next();
             if (!callback.success && "JWT Authorization header error".equals(callback.reason)) {
-                callback = next();
+                callback = next("No callback after the 401 failure: re-send missing or never answered");
             }
             return expectSuccess(callback);
         }
@@ -353,12 +357,15 @@ public class IterableApiResponseTest {
         }
 
         String nextFailure() throws InterruptedException {
-            Callback callback = next();
+            return expectFailure(next()).reason;
+        }
+
+        private Callback expectFailure(Callback callback) {
             if (callback.success) {
                 fail("Expected failure, got " + callback);
             }
             failureData = callback.data;
-            return callback.reason;
+            return callback;
         }
 
         void assertNoMoreCallbacks() throws InterruptedException {
@@ -369,8 +376,12 @@ public class IterableApiResponseTest {
         }
 
         private Callback next() throws InterruptedException {
+            return next("A callback is called");
+        }
+
+        private Callback next(String timeoutMessage) throws InterruptedException {
             Callback callback = received.poll(5, TimeUnit.SECONDS);
-            assertNotNull("A callback is called", callback);
+            assertNotNull(timeoutMessage, callback);
             return callback;
         }
     }
@@ -379,11 +390,13 @@ public class IterableApiResponseTest {
         final boolean success;
         final String reason;
         final JSONObject data;
+        final IterableResponseObject.Failure failureResult;
 
-        Callback(boolean success, String reason, JSONObject data) {
+        Callback(boolean success, String reason, JSONObject data, IterableResponseObject.Failure failureResult) {
             this.success = success;
             this.reason = reason;
             this.data = data;
+            this.failureResult = failureResult;
         }
 
         @Override
