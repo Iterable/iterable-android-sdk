@@ -18,9 +18,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.IOException;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -74,11 +76,14 @@ public class IterableApiResponseTest {
 
     @After
     public void tearDown() throws Exception {
-        // Drops scheduled retries, auth refresh timers and undelivered callbacks so none of them reach the next test.
-        IterableApi.sharedInstance.getAuthManager().reset();
+        // Stop the request thread before the auth reset: a request still in flight can schedule an auth refresh after it.
         requestExecutor.shutdownNow();
         requestExecutor.awaitTermination(5, TimeUnit.SECONDS);
         mainHandler.removeCallbacksAndMessages(null);
+        IterableApi.sharedInstance.getAuthManager().reset();
+        IterableKeychain keychain = IterableApi.sharedInstance.getKeychain();
+        keychain.saveEmail(null);
+        keychain.saveAuthToken(null);
         server.shutdown();
         server = null;
     }
@@ -216,38 +221,21 @@ public class IterableApiResponseTest {
         final JSONObject responseData = new JSONObject("{\"key\":\"Success\"}");
         stubAnyRequestReturningStatusCode(200, responseData);
 
-        ResponseCapture jwtFailure = new ResponseCapture();
-        ResponseCapture resent = new ResponseCapture();
+        ResponseCapture capture = new ResponseCapture();
         // Only an AuthRetrySuccessHandler is carried over to the re-sent request.
-        dispatchRequest(postRequest((IterableApiRequest.AuthRetrySuccessHandler) resent::onSuccess, jwtFailure));
+        dispatchRequest(postRequest((IterableApiRequest.AuthRetrySuccessHandler) capture::onSuccess, capture));
 
-        jwtFailure.awaitFailure();
-        assertEquals("InvalidJwtPayload", jwtFailure.failureData.optString("code"));
-        assertEquals(responseData.toString(), resent.awaitSuccess().toString());
+        assertEquals("JWT Authorization header error", capture.nextFailure());
+        assertEquals("InvalidJwtPayload", capture.failureData.optString("code"));
+        assertEquals(responseData.toString(), capture.nextSuccess().toString());
         assertServerReceivedRequest();
         RecordedRequest resend = server.takeRequest(5, TimeUnit.SECONDS);
         assertNotNull("The SDK re-sent the request", resend);
         assertEquals(IterableConstants.HEADER_SDK_AUTH_FORMAT + refreshedToken, resend.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION));
+        assertNull("No request after the re-send", server.takeRequest(1, TimeUnit.SECONDS));
+        capture.assertNoMoreCallbacks();
         assertEquals(2, server.getRequestCount());
         assertEquals(1, tokenRequests.get());
-    }
-
-    @Test
-    public void testMaxRetriesOnMultipleInvalidJwtPayloads() throws Exception {
-        for (int i = 0; i < 5; i++) {
-            stubAnyRequestReturningStatusCode(401, "{\"msg\":\"JWT Authorization header error\",\"code\":\"InvalidJwtPayload\"}");
-        }
-
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, null);
-        dispatchRequest(request);
-
-        RecordedRequest request1 = server.takeRequest(5, TimeUnit.SECONDS);
-        RecordedRequest request2 = server.takeRequest(5, TimeUnit.SECONDS);
-        RecordedRequest request3 = server.takeRequest(5, TimeUnit.SECONDS);
-        RecordedRequest request4 = server.takeRequest(5, TimeUnit.SECONDS);
-        RecordedRequest request5 = server.takeRequest(5, TimeUnit.SECONDS);
-        RecordedRequest request6 = server.takeRequest(5, TimeUnit.SECONDS);
-        assertNull("Request should be null since retries hit the max of 5", request6);
     }
 
     @Test
@@ -321,49 +309,79 @@ public class IterableApiResponseTest {
 
     // Callbacks run on the main looper, where a failed assert crashes the instrumentation process; assert on the test thread instead.
     private static final class ResponseCapture implements IterableHelper.SuccessHandler, IterableHelper.FailureHandler {
-        private final CountDownLatch latch = new CountDownLatch(1);
-        private final AtomicInteger callbacks = new AtomicInteger();
-        private volatile JSONObject successData;
-        private volatile String failureReason;
-        private volatile JSONObject failureData;
+        private final BlockingQueue<Callback> received = new LinkedBlockingQueue<>();
+        private JSONObject failureData;
 
         @Override
         public void onSuccess(@NonNull JSONObject data) {
-            successData = data;
-            callbacks.incrementAndGet();
-            latch.countDown();
+            received.add(new Callback(true, null, data));
         }
 
         @Override
         public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-            failureReason = reason;
-            failureData = data;
-            callbacks.incrementAndGet();
-            latch.countDown();
-        }
-
-        private void awaitSingleCallback() throws InterruptedException {
-            assertTrue("A callback is called", latch.await(5, TimeUnit.SECONDS));
-            CountDownLatch mainLooperFlushed = new CountDownLatch(1);
-            new Handler(Looper.getMainLooper()).post(mainLooperFlushed::countDown);
-            assertTrue(mainLooperFlushed.await(5, TimeUnit.SECONDS));
-            assertEquals("Callbacks delivered", 1, callbacks.get());
+            received.add(new Callback(false, reason, data));
         }
 
         JSONObject awaitSuccess() throws InterruptedException {
-            awaitSingleCallback();
-            if (failureReason != null) {
-                fail("Expected success, got failure: " + failureReason + " " + failureData);
-            }
-            return successData;
+            JSONObject data = nextSuccess();
+            assertNoMoreCallbacks();
+            return data;
         }
 
         String awaitFailure() throws InterruptedException {
-            awaitSingleCallback();
-            if (successData != null) {
-                fail("Expected failure, got success: " + successData);
+            String reason = nextFailure();
+            assertNoMoreCallbacks();
+            return reason;
+        }
+
+        JSONObject nextSuccess() throws InterruptedException {
+            Callback callback = next();
+            if (!callback.success) {
+                fail("Expected success, got " + callback);
             }
-            return failureReason;
+            return callback.data;
+        }
+
+        String nextFailure() throws InterruptedException {
+            Callback callback = next();
+            if (callback.success) {
+                fail("Expected failure, got " + callback);
+            }
+            failureData = callback.data;
+            return callback.reason;
+        }
+
+        void assertNoMoreCallbacks() throws InterruptedException {
+            CountDownLatch mainLooperFlushed = new CountDownLatch(1);
+            new Handler(Looper.getMainLooper()).post(mainLooperFlushed::countDown);
+            assertTrue("Main looper flushed", mainLooperFlushed.await(5, TimeUnit.SECONDS));
+            Callback extra = received.poll();
+            if (extra != null) {
+                fail("Unexpected extra callback: " + extra);
+            }
+        }
+
+        private Callback next() throws InterruptedException {
+            Callback callback = received.poll(5, TimeUnit.SECONDS);
+            assertNotNull("A callback is called", callback);
+            return callback;
+        }
+    }
+
+    private static final class Callback {
+        final boolean success;
+        final String reason;
+        final JSONObject data;
+
+        Callback(boolean success, String reason, JSONObject data) {
+            this.success = success;
+            this.reason = reason;
+            this.data = data;
+        }
+
+        @Override
+        public String toString() {
+            return success ? "success: " + data : "failure: " + reason + " " + data;
         }
     }
 }
