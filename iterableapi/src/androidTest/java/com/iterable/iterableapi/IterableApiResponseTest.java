@@ -2,6 +2,7 @@ package com.iterable.iterableapi;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -21,6 +22,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -29,12 +31,14 @@ import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 
 import static com.iterable.iterableapi.IterableTestUtils.createIterableApi;
+import static com.iterable.iterableapi.IterableTestUtils.initIterableApi;
 import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
 import static junit.framework.Assert.assertTrue;
 import static junit.framework.Assert.fail;
 import static org.junit.Assert.assertThat;
+import static org.mockito.Mockito.mock;
 
 @RunWith(AndroidJUnit4.class)
 @MediumTest
@@ -70,7 +74,8 @@ public class IterableApiResponseTest {
 
     @After
     public void tearDown() throws Exception {
-        // Drops scheduled retries and undelivered callbacks so none of them reach the next test's server.
+        // Drops scheduled retries, auth refresh timers and undelivered callbacks so none of them reach the next test.
+        IterableApi.sharedInstance.getAuthManager().reset();
         requestExecutor.shutdownNow();
         requestExecutor.awaitTermination(5, TimeUnit.SECONDS);
         mainHandler.removeCallbacksAndMessages(null);
@@ -165,6 +170,7 @@ public class IterableApiResponseTest {
 
         assertServerReceivedRequest();
         assertEquals("Test error", capture.awaitFailure());
+        assertEquals(400, capture.failureData.getInt(IterableConstants.HTTP_STATUS_CODE));
     }
 
     @Test
@@ -191,26 +197,39 @@ public class IterableApiResponseTest {
 
     @Test
     public void testRetryOnInvalidJwtPayload() throws Exception {
+        AtomicInteger tokenRequests = new AtomicInteger();
+        String refreshedToken = jwt("refreshed");
+        initWithAuthHandler(new IterableAuthHandler() {
+            @Override
+            public String onAuthTokenRequested() {
+                tokenRequests.incrementAndGet();
+                return refreshedToken;
+            }
+
+            @Override
+            public void onTokenRegistrationSuccessful(String authToken) {}
+
+            @Override
+            public void onAuthFailure(AuthFailure authFailure) {}
+        });
         stubAnyRequestReturningStatusCode(401, "{\"msg\":\"JWT Authorization header error\",\"code\":\"InvalidJwtPayload\"}");
-
-        ResponseCapture jwtFailure = new ResponseCapture();
-        dispatchRequest(postRequest(jwtFailure));
-
-        assertServerReceivedRequest();
-        jwtFailure.awaitFailure();
-        assertEquals("InvalidJwtPayload", jwtFailure.failureData.optString("code"));
-
-        final JSONObject responseData = new JSONObject("{\n" +
-                "   \"key\":\"Success\",\n" +
-                "   \"message\":\"Event tracked successfully.\"\n" +
-                "}");
+        final JSONObject responseData = new JSONObject("{\"key\":\"Success\"}");
         stubAnyRequestReturningStatusCode(200, responseData);
 
-        ResponseCapture retry = new ResponseCapture();
-        dispatchRequest(postRequest(retry));
+        ResponseCapture jwtFailure = new ResponseCapture();
+        ResponseCapture resent = new ResponseCapture();
+        // Only an AuthRetrySuccessHandler is carried over to the re-sent request.
+        dispatchRequest(postRequest((IterableApiRequest.AuthRetrySuccessHandler) resent::onSuccess, jwtFailure));
 
+        jwtFailure.awaitFailure();
+        assertEquals("InvalidJwtPayload", jwtFailure.failureData.optString("code"));
+        assertEquals(responseData.toString(), resent.awaitSuccess().toString());
         assertServerReceivedRequest();
-        assertEquals(responseData.toString(), retry.awaitSuccess().toString());
+        RecordedRequest resend = server.takeRequest(5, TimeUnit.SECONDS);
+        assertNotNull("The SDK re-sent the request", resend);
+        assertEquals(IterableConstants.HEADER_SDK_AUTH_FORMAT + refreshedToken, resend.getHeader(IterableConstants.HEADER_SDK_AUTHORIZATION));
+        assertEquals(2, server.getRequestCount());
+        assertEquals(1, tokenRequests.get());
     }
 
     @Test
@@ -281,9 +300,29 @@ public class IterableApiResponseTest {
         requestDispatcher.execute(request);
     }
 
+    // The identity comes with a token so login schedules no refresh timer, which would make the SDK skip the 401 refresh.
+    private static void initWithAuthHandler(IterableAuthHandler authHandler) {
+        IterableApi.getInstance().setEmail(null);
+        IterableApi.sharedInstance = new IterableApi(mock(IterableInAppManager.class));
+        initIterableApi(new IterableConfig.Builder()
+                .setAuthHandler(authHandler)
+                .setAuthRetryPolicy(new RetryPolicy(10, 0, RetryPolicy.Type.LINEAR))
+                .setAutoPushRegistration(false)
+                .build());
+        IterableApi.getInstance().setEmail("jwt_test@example.com", jwt("initial"));
+    }
+
+    private static String jwt(String subject) {
+        int flags = Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING;
+        long exp = System.currentTimeMillis() / 1000 + 3600;
+        return Base64.encodeToString("{\"alg\":\"HS256\"}".getBytes(), flags) + "."
+                + Base64.encodeToString(("{\"sub\":\"" + subject + "\",\"exp\":" + exp + "}").getBytes(), flags) + ".sig";
+    }
+
     // Callbacks run on the main looper, where a failed assert crashes the instrumentation process; assert on the test thread instead.
     private static final class ResponseCapture implements IterableHelper.SuccessHandler, IterableHelper.FailureHandler {
         private final CountDownLatch latch = new CountDownLatch(1);
+        private final AtomicInteger callbacks = new AtomicInteger();
         private volatile JSONObject successData;
         private volatile String failureReason;
         private volatile JSONObject failureData;
@@ -291,6 +330,7 @@ public class IterableApiResponseTest {
         @Override
         public void onSuccess(@NonNull JSONObject data) {
             successData = data;
+            callbacks.incrementAndGet();
             latch.countDown();
         }
 
@@ -298,11 +338,20 @@ public class IterableApiResponseTest {
         public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
             failureReason = reason;
             failureData = data;
+            callbacks.incrementAndGet();
             latch.countDown();
         }
 
-        JSONObject awaitSuccess() throws InterruptedException {
+        private void awaitSingleCallback() throws InterruptedException {
             assertTrue("A callback is called", latch.await(5, TimeUnit.SECONDS));
+            CountDownLatch mainLooperFlushed = new CountDownLatch(1);
+            new Handler(Looper.getMainLooper()).post(mainLooperFlushed::countDown);
+            assertTrue(mainLooperFlushed.await(5, TimeUnit.SECONDS));
+            assertEquals("Callbacks delivered", 1, callbacks.get());
+        }
+
+        JSONObject awaitSuccess() throws InterruptedException {
+            awaitSingleCallback();
             if (failureReason != null) {
                 fail("Expected success, got failure: " + failureReason + " " + failureData);
             }
@@ -310,7 +359,7 @@ public class IterableApiResponseTest {
         }
 
         String awaitFailure() throws InterruptedException {
-            assertTrue("A callback is called", latch.await(5, TimeUnit.SECONDS));
+            awaitSingleCallback();
             if (successData != null) {
                 fail("Expected failure, got success: " + successData);
             }
