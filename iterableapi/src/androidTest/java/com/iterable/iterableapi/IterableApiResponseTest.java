@@ -1,5 +1,8 @@
 package com.iterable.iterableapi;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -7,7 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import org.hamcrest.CoreMatchers;
-import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -16,8 +18,9 @@ import org.junit.runner.RunWith;
 
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -27,32 +30,50 @@ import okhttp3.mockwebserver.SocketPolicy;
 
 import static com.iterable.iterableapi.IterableTestUtils.createIterableApi;
 import static junit.framework.Assert.assertEquals;
-import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
 import static junit.framework.Assert.assertTrue;
+import static junit.framework.Assert.fail;
 import static org.junit.Assert.assertThat;
 
 @RunWith(AndroidJUnit4.class)
 @MediumTest
 public class IterableApiResponseTest {
 
+    private static final String NO_STUB_REASON = "No stub queued for this request";
+
     private MockWebServer server;
+    private ExecutorService requestExecutor;
+    private Handler mainHandler;
+    private IterableRequestDispatcher requestDispatcher;
 
     @Before
     public void setUp() throws IOException {
         server = new MockWebServer();
-        // An unstubbed request gets an immediate 404 instead of blocking until the client times out.
-        QueueDispatcher dispatcher = new QueueDispatcher();
-        dispatcher.setFailFast(true);
-        server.setDispatcher(dispatcher);
+        QueueDispatcher queueDispatcher = new QueueDispatcher();
+        queueDispatcher.setFailFast(new MockResponse().setResponseCode(404)
+                .setBody("{\"msg\":\"" + NO_STUB_REASON + "\"}"));
+        server.setDispatcher(queueDispatcher);
         server.start();
         IterableApi.overrideURLEndpointPath(server.url("").toString());
         createIterableApi();
+
+        requestExecutor = Executors.newSingleThreadExecutor();
+        mainHandler = new Handler(Looper.getMainLooper());
+        requestDispatcher = new IterableRequestDispatcher(
+                requestExecutor,
+                requestExecutor,
+                mainHandler::post,
+                mainHandler::postDelayed
+        );
     }
 
     @After
-    public void tearDown() throws IOException {
+    public void tearDown() throws Exception {
+        // Drops scheduled retries and undelivered callbacks so none of them reach the next test's server.
+        requestExecutor.shutdownNow();
+        requestExecutor.awaitTermination(5, TimeUnit.SECONDS);
+        mainHandler.removeCallbacksAndMessages(null);
         server.shutdown();
         server = null;
     }
@@ -76,188 +97,120 @@ public class IterableApiResponseTest {
         server.enqueue(response);
     }
 
+    private static IterableApiRequest postRequest(IterableHelper.SuccessHandler onSuccess, IterableHelper.FailureHandler onFailure) {
+        return new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, onSuccess, onFailure);
+    }
+
+    private static IterableApiRequest postRequest(ResponseCapture capture) {
+        return postRequest(capture, capture);
+    }
+
+    private void assertServerReceivedRequest() throws InterruptedException {
+        assertNotNull("MockWebServer received the request", server.takeRequest(5, TimeUnit.SECONDS));
+    }
+
     @Test
     public void testResponseCode200() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         final JSONObject responseData = new JSONObject("{\"key\":\"value\"}");
         stubAnyRequestReturningStatusCode(200, responseData);
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, new IterableHelper.SuccessHandler() {
-            @Override
-            public void onSuccess(@NonNull JSONObject data) {
-                assertEquals(responseData.toString(), data.toString());
-                signal.countDown();
-            }
-        }, null);
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onSuccess is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertEquals(responseData.toString(), capture.awaitSuccess().toString());
     }
 
     @Test
     public void testResponseCode200WithNoData() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         stubAnyRequestReturningStatusCode(200, (String) null);
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertEquals("No data received", reason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertEquals("No data received", capture.awaitFailure());
     }
 
     @Test
     public void testResponseCode200WithInvalidJson() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         stubAnyRequestReturningStatusCode(200, "{'''}}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertThat(reason, CoreMatchers.containsString("Could not parse json"));
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertThat(capture.awaitFailure(), CoreMatchers.containsString("Could not parse json"));
     }
 
     @Test
     public void testResponseCode400WithoutMessage() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-        final AtomicReference<String> reason = new AtomicReference<>();
-
         stubAnyRequestReturningStatusCode(400, "{}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String failureReason, @Nullable JSONObject data) {
-                reason.set(failureReason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        assertNotNull("MockWebServer received the request", server.takeRequest(5, TimeUnit.SECONDS));
-        assertTrue("onFailure is called", signal.await(5, TimeUnit.SECONDS));
-        assertEquals("Invalid Request", reason.get());
+        assertServerReceivedRequest();
+        assertEquals("Invalid Request", capture.awaitFailure());
+        assertEquals(400, capture.failureData.getInt(IterableConstants.HTTP_STATUS_CODE));
     }
 
     @Test
     public void testResponseCode400WithMessage() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         final JSONObject responseData = new JSONObject("{\"msg\":\"Test error\"}");
         stubAnyRequestReturningStatusCode(400, responseData);
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertEquals("Test error", reason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertEquals("Test error", capture.awaitFailure());
     }
 
     @Test
     public void testResponseCode401() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         stubAnyRequestReturningStatusCode(401, "{}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertEquals("Invalid API Key", reason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertEquals("Invalid API Key", capture.awaitFailure());
     }
 
     @Test
     public void testResponseCode401AuthError() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         stubAnyRequestReturningStatusCode(401, "{\"msg\":\"JWT Authorization header error\",\"code\":\"InvalidJwtPayload\"}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertEquals("JWT Authorization header error", reason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(5, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertEquals("JWT Authorization header error", capture.awaitFailure());
     }
 
     @Test
     public void testRetryOnInvalidJwtPayload() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(3);
         stubAnyRequestReturningStatusCode(401, "{\"msg\":\"JWT Authorization header error\",\"code\":\"InvalidJwtPayload\"}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                try {
-                    if (data != null && "InvalidJwtPayload".equals(data.optString("code"))) {
-                        final JSONObject responseData = new JSONObject("{\n" +
-                                "   \"key\":\"Success\",\n" +
-                                "   \"message\":\"Event tracked successfully.\"\n" +
-                                "}");
-                        stubAnyRequestReturningStatusCode(200, responseData);
+        ResponseCapture jwtFailure = new ResponseCapture();
+        dispatchRequest(postRequest(jwtFailure));
 
-                        dispatchRequest(new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, new IterableHelper.SuccessHandler() {
-                            @Override
-                            public void onSuccess(@NonNull JSONObject successData) {
-                                try {
-                                    assertEquals(responseData.toString(), successData.toString());
-                                } catch (AssertionError e) {
-                                    e.printStackTrace();
-                                } finally {
-                                    signal.countDown();
-                                }
-                            }
-                        }, null));
-                        server.takeRequest(2, TimeUnit.SECONDS);
-                    }
-                } catch (JSONException e) {
-                    e.printStackTrace();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                } finally {
-                    signal.countDown();
-                }
-            }
-        });
+        assertServerReceivedRequest();
+        jwtFailure.awaitFailure();
+        assertEquals("InvalidJwtPayload", jwtFailure.failureData.optString("code"));
 
-        dispatchRequest(request);
-        server.takeRequest(5, TimeUnit.SECONDS);
+        final JSONObject responseData = new JSONObject("{\n" +
+                "   \"key\":\"Success\",\n" +
+                "   \"message\":\"Event tracked successfully.\"\n" +
+                "}");
+        stubAnyRequestReturningStatusCode(200, responseData);
 
-        // Await for the background tasks to complete
-        signal.await(5, TimeUnit.SECONDS);
+        ResponseCapture retry = new ResponseCapture();
+        dispatchRequest(postRequest(retry));
+
+        assertServerReceivedRequest();
+        assertEquals(responseData.toString(), retry.awaitSuccess().toString());
     }
 
     @Test
@@ -284,58 +237,84 @@ public class IterableApiResponseTest {
         stubAnyRequestReturningStatusCode(500, "{}");
         stubAnyRequestReturningStatusCode(200, "{}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, null);
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        RecordedRequest request1 = server.takeRequest(5, TimeUnit.SECONDS);
-        assertNotNull("Initial request", request1);
-        RecordedRequest request2 = server.takeRequest(5, TimeUnit.SECONDS);
-        assertNotNull("Retries after 500 status code", request2);
-        RecordedRequest request3 = server.takeRequest(5, TimeUnit.SECONDS);
-        assertNotNull("Retry chain ends on the 200", request3);
+        assertNotNull("Initial request", server.takeRequest(5, TimeUnit.SECONDS));
+        assertNotNull("Retries after 500 status code", server.takeRequest(5, TimeUnit.SECONDS));
+        assertNotNull("Retries after second 500 status code", server.takeRequest(5, TimeUnit.SECONDS));
+        assertEquals("{}", capture.awaitSuccess().toString());
+        assertNull("No request after the 200", server.takeRequest(1, TimeUnit.SECONDS));
+        assertEquals(3, server.getRequestCount());
     }
 
     @Test
     public void testNon200ResponseCode() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-
         stubAnyRequestReturningStatusCode(302, "{}");
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                assertThat(reason, CoreMatchers.containsString("Received non-200 response"));
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        ResponseCapture capture = new ResponseCapture();
+        dispatchRequest(postRequest(capture));
 
-        server.takeRequest(1, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(5, TimeUnit.SECONDS));
+        assertServerReceivedRequest();
+        assertThat(capture.awaitFailure(), CoreMatchers.containsString("Received non-200 response"));
     }
 
     @Test
     public void testConnectionError() throws Exception {
-        final CountDownLatch signal = new CountDownLatch(1);
-        final AtomicReference<String> failureReason = new AtomicReference<>();
-
         stubResponse(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_DURING_REQUEST_BODY));
 
-        IterableApiRequest request = new IterableApiRequest("fake_key", "", new JSONObject(), IterableApiRequest.POST, null, null, new IterableHelper.FailureHandler() {
-            @Override
-            public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
-                failureReason.set(reason);
-                signal.countDown();
-            }
-        });
-        dispatchRequest(request);
+        final CountDownLatch signal = new CountDownLatch(1);
+        final IterableResponseObject.Failure[] failure = new IterableResponseObject.Failure[1];
+        dispatchRequest(postRequest(null, (IterableHelper.FailureResultHandler) result -> {
+            failure[0] = result;
+            signal.countDown();
+        }));
 
-        server.takeRequest(1, TimeUnit.SECONDS);
-        assertTrue("onFailure is called", signal.await(1, TimeUnit.SECONDS));
-        assertFalse("Socket policy is applied", failureReason.get().contains("No data received"));
+        assertServerReceivedRequest();
+        assertTrue("onFailureResult is called", signal.await(5, TimeUnit.SECONDS));
+        assertEquals(failure[0].toString(), IterableResponseObject.Category.NETWORK, failure[0].getCategory());
+        assertNull(failure[0].getHttpStatusCode());
+        assertEquals(1, server.getRequestCount());
     }
 
     private void dispatchRequest(IterableApiRequest request) {
-        IterableRequestDispatcher.online().execute(request);
+        requestDispatcher.execute(request);
+    }
+
+    // Callbacks run on the main looper, where a failed assert crashes the instrumentation process; assert on the test thread instead.
+    private static final class ResponseCapture implements IterableHelper.SuccessHandler, IterableHelper.FailureHandler {
+        private final CountDownLatch latch = new CountDownLatch(1);
+        private volatile JSONObject successData;
+        private volatile String failureReason;
+        private volatile JSONObject failureData;
+
+        @Override
+        public void onSuccess(@NonNull JSONObject data) {
+            successData = data;
+            latch.countDown();
+        }
+
+        @Override
+        public void onFailure(@NonNull String reason, @Nullable JSONObject data) {
+            failureReason = reason;
+            failureData = data;
+            latch.countDown();
+        }
+
+        JSONObject awaitSuccess() throws InterruptedException {
+            assertTrue("A callback is called", latch.await(5, TimeUnit.SECONDS));
+            if (failureReason != null) {
+                fail("Expected success, got failure: " + failureReason + " " + failureData);
+            }
+            return successData;
+        }
+
+        String awaitFailure() throws InterruptedException {
+            assertTrue("A callback is called", latch.await(5, TimeUnit.SECONDS));
+            if (successData != null) {
+                fail("Expected failure, got success: " + successData);
+            }
+            return failureReason;
+        }
     }
 }
