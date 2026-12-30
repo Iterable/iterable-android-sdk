@@ -22,7 +22,7 @@ internal class IterableNotificationWorker(
         private const val TAG = "IterableNotificationWorker"
         private const val FOREGROUND_NOTIFICATION_ID = 10101
 
-        // Must never be the push channel id: Android won't raise a channel's importance after it is created.
+        // Must never be the push channel id: re-registering a channel can't raise its importance.
         private const val FOREGROUND_CHANNEL_ID = "iterable/push_processing"
 
         // createNotificationChannel throws on an empty name, which would fail the work and drop the push.
