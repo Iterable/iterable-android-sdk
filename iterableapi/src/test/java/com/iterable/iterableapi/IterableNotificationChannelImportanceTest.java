@@ -95,11 +95,11 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     @Test
-    public void imagePushFirst_thenRemoteSoundNamedIterablePushProcessing_soundPushIsOnHighChannel() throws Exception {
+    public void imagePushFirst_thenRemoteSoundNamedLikeProcessingChannelId_soundPushIsOnHighChannel() throws Exception {
         String foregroundChannelId = newImagePushWorker(getContext()).getForegroundInfo().getNotification().getChannelId();
 
         IterableFirebaseMessagingService.handleMessageReceived(getContext(),
-                regularPush("https://example.com/iterable_push_processing.wav"));
+                regularPush("https://example.com/" + foregroundChannelId + ".wav"));
 
         StatusBarNotification posted = getActiveNotification(REGULAR_PUSH_NOTIFICATION_ID);
         assertNotNull("The sound push should have been posted", posted);
