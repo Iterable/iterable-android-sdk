@@ -136,7 +136,7 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     @Test
-    public void guard_userLoweredChannel_pushesArrive_userImportanceKept() throws Exception {
+    public void guard_existingLowChannel_pushesArrive_importanceNotRaised() throws Exception {
         getNotificationManager().createNotificationChannel(new NotificationChannel(
                 getContext().getPackageName(), "Renamed by user", NotificationManager.IMPORTANCE_LOW));
 
