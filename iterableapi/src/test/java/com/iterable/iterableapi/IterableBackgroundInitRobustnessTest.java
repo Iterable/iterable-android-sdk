@@ -18,13 +18,16 @@ import org.robolectric.shadows.ShadowLog;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -174,9 +177,31 @@ public class IterableBackgroundInitRobustnessTest {
 
     @Test
     public void registerDeviceToken_afterInitTimeout_noUser_dropsWithWarning() {
-        afterInitTimeout().registerDeviceToken("fcm-token");
+        Executor pushExecutor = mock(Executor.class);
+
+        afterInitTimeout().registerDeviceToken(null, null, null, "push-integration", "fcm-token", new HashMap<>(), pushExecutor);
+
+        verifyNoInteractions(pushExecutor);
+        assertDroppedWithWarning();
+    }
+
+    @Test
+    public void queuedDuringBackgroundInit_noUser_droppedWithWarningAtCompletion() throws Exception {
+        IterableApi api = startBackgroundInitWindow();
+        CountDownLatch replayed = new CountDownLatch(1);
+
+        api.updateCart(new ArrayList<>());
+        api.trackPurchase(1.0, new ArrayList<>(), null, null);
+        api.registerDeviceToken("fcm-token");
+        IterableBackgroundInitializer.queueOrExecute(replayed::countDown, "replay done");
+        assertEquals(4, IterableBackgroundInitializer.getQueuedOperationCount());
+
+        IterableBackgroundInitializer.simulateInitializationComplete();
+        assertTrue(replayed.await(5, TimeUnit.SECONDS));
+        waitForPushExecutor();
 
         assertDroppedWithWarning();
+        assertEquals(3, ShadowLog.getLogsForTag("IterableApi").stream().filter(item -> item.msg.contains(DROP_WARNING)).count());
     }
 
     @Test
