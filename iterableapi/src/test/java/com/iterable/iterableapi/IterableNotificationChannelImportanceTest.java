@@ -42,7 +42,7 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
         assertEquals(NotificationManager.IMPORTANCE_LOW, placeholder.getImportance());
         assertFalse(placeholder.canShowBadge());
 
-        assertNull("The worker should not create the default channel", getDefaultChannel());
+        assertNull("Foreground preparation should not create the default channel", getDefaultChannel());
     }
 
     @Test
