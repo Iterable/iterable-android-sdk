@@ -28,6 +28,7 @@ import org.robolectric.annotation.Config;
 public class IterableNotificationChannelImportanceTest extends BaseTest {
 
     private static final int IMAGE_PUSH_NOTIFICATION_ID = Math.abs("abc123imagepush".hashCode());
+    private static final int REGULAR_PUSH_NOTIFICATION_ID = Math.abs("123456789abcdef".hashCode());
 
     @Test
     public void imagePushFirst_workerForegroundInfo_usesLowPlaceholderChannelAndLeavesDefaultChannelAbsent() throws Exception {
@@ -91,6 +92,23 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
 
         assertFalse(getDefaultChannel().canShowBadge());
         assertDefaultChannelImportance(NotificationManager.IMPORTANCE_HIGH);
+    }
+
+    @Test
+    public void imagePushFirst_thenRemoteSoundNamedLikeProcessingChannel_soundPushIsOnHighChannel() throws Exception {
+        IterableNotificationWorker worker = newImagePushWorker(getContext());
+        String foregroundChannelId = worker.getForegroundInfo().getNotification().getChannelId();
+        worker.doWork();
+
+        IterableFirebaseMessagingService.handleMessageReceived(getContext(),
+                regularPush("https://example.com/iterable_push_processing.wav"));
+
+        StatusBarNotification posted = getActiveNotification(REGULAR_PUSH_NOTIFICATION_ID);
+        assertNotNull("The sound push should have been posted", posted);
+        String soundChannelId = posted.getNotification().getChannelId();
+        assertFalse("The sound push should not use the processing channel", foregroundChannelId.equals(soundChannelId));
+        assertEquals(NotificationManager.IMPORTANCE_HIGH,
+                getNotificationManager().getNotificationChannel(soundChannelId).getImportance());
     }
 
     // API 25 has no channel API to query, so this only guards against touching NotificationChannel there.
@@ -182,10 +200,17 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     private RemoteMessage regularPush() throws Exception {
+        return regularPush(null);
+    }
+
+    private RemoteMessage regularPush(String sound) throws Exception {
         RemoteMessage.Builder builder = new RemoteMessage.Builder("test@gcm.googleapis.com");
         builder.addData(IterableConstants.ITERABLE_DATA_KEY,
                 IterableTestUtils.getResourceString("push_payload_custom_action.json"));
         builder.addData(IterableConstants.ITERABLE_DATA_BODY, "Regular push");
+        if (sound != null) {
+            builder.addData(IterableConstants.ITERABLE_DATA_SOUND, sound);
+        }
         return builder.build();
     }
 
