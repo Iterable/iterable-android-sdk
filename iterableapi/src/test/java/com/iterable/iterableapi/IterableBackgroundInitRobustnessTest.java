@@ -158,7 +158,7 @@ public class IterableBackgroundInitRobustnessTest {
         SharedPreferences prefs = context.getSharedPreferences(IterableConstants.SHARED_PREFS_FILE, Context.MODE_PRIVATE);
         assertFalse(prefs.contains(IterableConstants.SHARED_PREFS_EVENT_LIST_KEY));
         assertFalse(prefs.contains(IterableConstants.SHARED_PREFS_USER_UPDATE_OBJECT_KEY));
-        assertTrue(ShadowLog.getLogsForTag("IterableApi").stream().anyMatch(item -> item.msg.contains(DROP_WARNING)));
+        assertTrue(ShadowLog.getLogsForTag("IterableApi").stream().anyMatch(item -> item.type == Log.WARN && item.msg.contains(DROP_WARNING)));
     }
 
     @Test
@@ -186,7 +186,7 @@ public class IterableBackgroundInitRobustnessTest {
     }
 
     @Test
-    public void queuedDuringBackgroundInit_noUser_droppedWithWarningAtCompletion() throws Exception {
+    public void queuedDuringBackgroundInit_initTimedOutOrThrew_noUser_droppedWithWarning() throws Exception {
         IterableApi api = startBackgroundInitWindow();
         CountDownLatch replayed = new CountDownLatch(1);
 
