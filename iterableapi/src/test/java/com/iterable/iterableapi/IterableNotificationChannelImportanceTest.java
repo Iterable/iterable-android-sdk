@@ -95,10 +95,8 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
     }
 
     @Test
-    public void imagePushFirst_thenRemoteSoundNamedLikeProcessingChannel_soundPushIsOnHighChannel() throws Exception {
-        IterableNotificationWorker worker = newImagePushWorker(getContext());
-        String foregroundChannelId = worker.getForegroundInfo().getNotification().getChannelId();
-        worker.doWork();
+    public void imagePushFirst_thenRemoteSoundNamedIterablePushProcessing_soundPushIsOnHighChannel() throws Exception {
+        String foregroundChannelId = newImagePushWorker(getContext()).getForegroundInfo().getNotification().getChannelId();
 
         IterableFirebaseMessagingService.handleMessageReceived(getContext(),
                 regularPush("https://example.com/iterable_push_processing.wav"));
