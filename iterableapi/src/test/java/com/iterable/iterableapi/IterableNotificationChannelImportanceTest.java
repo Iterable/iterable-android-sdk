@@ -4,7 +4,6 @@ import static junit.framework.Assert.assertEquals;
 import static junit.framework.Assert.assertFalse;
 import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertNull;
-import static junit.framework.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.NotificationChannel;
@@ -13,6 +12,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
 
 import androidx.work.Data;
 import androidx.work.ForegroundInfo;
@@ -26,6 +26,8 @@ import org.robolectric.annotation.Config;
 // WorkManager calls getForegroundInfo() before doWork() for expedited work only below API 31.
 @Config(sdk = {26, 27, 28, 30})
 public class IterableNotificationChannelImportanceTest extends BaseTest {
+
+    private static final int IMAGE_PUSH_NOTIFICATION_ID = Math.abs("abc123imagepush".hashCode());
 
     @Test
     public void imagePushFirst_workerForegroundInfo_usesLowPlaceholderChannelAndLeavesDefaultChannelAbsent() throws Exception {
@@ -130,8 +132,18 @@ public class IterableNotificationChannelImportanceTest extends BaseTest {
         IterableNotificationWorker worker = newImagePushWorker(getContext());
         worker.getForegroundInfo();
         worker.doWork();
-        assertTrue("The image push should have been posted",
-                getNotificationManager().getActiveNotifications().length > 0);
+        StatusBarNotification imagePush = getActiveNotification(IMAGE_PUSH_NOTIFICATION_ID);
+        assertNotNull("The image push should have been posted", imagePush);
+        assertEquals(getContext().getPackageName(), imagePush.getNotification().getChannelId());
+    }
+
+    private StatusBarNotification getActiveNotification(int id) {
+        for (StatusBarNotification notification : getNotificationManager().getActiveNotifications()) {
+            if (notification.getId() == id) {
+                return notification;
+            }
+        }
+        return null;
     }
 
     private IterableNotificationWorker newImagePushWorker(Context context) throws Exception {
