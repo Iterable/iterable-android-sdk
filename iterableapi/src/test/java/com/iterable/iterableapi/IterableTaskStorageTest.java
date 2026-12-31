@@ -120,11 +120,7 @@ public class IterableTaskStorageTest extends BaseTest {
         Thread runner = new Thread(() -> claimed.set(storage.markTaskProcessingIfAvailable(id)));
         onCursorClose.set(() -> {
             runner.start();
-            try {
-                runner.join(TimeUnit.SECONDS.toMillis(1));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            awaitFinishedOrWaitingForConnection(runner);
         });
         try {
             storage.deleteAllTasks();
@@ -137,6 +133,26 @@ public class IterableTaskStorageTest extends BaseTest {
         assertNull(onCursorClose.get());
         assertFalse(runner.isAlive());
         assertEquals(claimed.get(), storage.isCreatedInThisProcess(id));
+    }
+
+    private static void awaitFinishedOrWaitingForConnection(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            Thread.State state = thread.getState();
+            if (state == Thread.State.TERMINATED) {
+                return;
+            }
+            if (state != Thread.State.RUNNABLE && state != Thread.State.NEW) {
+                for (StackTraceElement frame : thread.getStackTrace()) {
+                    if (frame.getClassName().equals("android.database.sqlite.SQLiteConnectionPool")
+                            && frame.getMethodName().contains("waitForConnection")) {
+                        return;
+                    }
+                }
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("runner neither finished nor waited for a database connection");
     }
 
     @Test
