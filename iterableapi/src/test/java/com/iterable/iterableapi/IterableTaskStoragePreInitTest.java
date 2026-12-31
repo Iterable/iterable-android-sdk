@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -45,6 +46,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
     private boolean wasConnected;
     private final List<String> paths = Collections.synchronizedList(new ArrayList<>());
     private final List<String> trackBodies = Collections.synchronizedList(new ArrayList<>());
+    private final AtomicInteger failingTrackResponses = new AtomicInteger();
 
     @Before
     public void setUp() throws Exception {
@@ -56,6 +58,9 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
                 paths.add(path);
                 if (TRACK_PATH.equals(path)) {
                     trackBodies.add(request.getBody().readUtf8());
+                    if (failingTrackResponses.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                        return new MockResponse().setResponseCode(500).setBody("{}");
+                    }
                 }
                 return new MockResponse().setResponseCode(200).setBody("{}");
             }
@@ -88,6 +93,33 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
 
             enterForeground();
             assertSentOnceAndDrained();
+
+            IterableApi.sharedInstance.apiClient.dispose();
+            resetProcess();
+            paths.clear();
+        }
+    }
+
+    @Test
+    public void offlineRequestFailingWithServerErrorIsKeptAndRetriedAfterPreInitIdentity() throws Exception {
+        for (PreInitCall preInit : new PreInitCall[]{SET_EMAIL, SET_USER_ID}) {
+            failingTrackResponses.set(1);
+            initAfter(preInit, true);
+            IterableApi.getInstance().track("event");
+            // Deliver onTaskCreated now; run during the wait, its runNow() would replace the 60 s retry.
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, storage().getNumberOfTasks());
+
+            enterForeground();
+            awaitTrackRequests(1);
+            quietPeriod();
+            assertEquals(1, trackRequests());
+            assertEquals(1, storage().getNumberOfTasks());
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(61));
+            awaitTasks(0);
+            quietPeriod();
+            assertEquals(2, trackRequests());
 
             IterableApi.sharedInstance.apiClient.dispose();
             resetProcess();
@@ -260,13 +292,25 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         assertEquals(expected, storage().getNumberOfTasks());
     }
 
-    private void assertSentOnceAndDrained() throws Exception {
-        awaitTasks(0);
-        // Quiet period so a late duplicate send would be counted.
+    private void awaitTrackRequests(int expected) throws Exception {
+        for (int i = 0; i < 100 && trackRequests() < expected; i++) {
+            shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(50);
+        }
+        assertEquals(expected, trackRequests());
+    }
+
+    // About 1 s of clock: long enough for a late duplicate send or response, short of the 60 s task retry.
+    private void quietPeriod() throws Exception {
         for (int i = 0; i < 10; i++) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
             Thread.sleep(100);
         }
+    }
+
+    private void assertSentOnceAndDrained() throws Exception {
+        awaitTasks(0);
+        quietPeriod();
         assertEquals(0, storage().getNumberOfTasks());
         assertEquals(1, trackRequests());
     }
