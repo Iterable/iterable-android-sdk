@@ -118,6 +118,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
 
             enterForeground();
             awaitTrackRequests(1);
+            awaitTaskReleased();
             quietPeriod();
             assertEquals(1, trackRequests());
             assertEquals(1, storage().getNumberOfTasks());
@@ -316,6 +317,15 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
         }
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(expected, storage().getNumberOfTasks());
+    }
+
+    // The runner unclaims a kept row when it handles the response, then schedules the retry.
+    private void awaitTaskReleased() throws Exception {
+        for (int i = 0; i < 100 && storage().getNextScheduledTask() == null; i++) {
+            shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(50);
+        }
+        assertNotNull(storage().getNextScheduledTask());
     }
 
     private void awaitTrackRequests(int expected) throws Exception {
