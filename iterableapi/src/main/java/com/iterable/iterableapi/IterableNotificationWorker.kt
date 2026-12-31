@@ -3,7 +3,6 @@ package com.iterable.iterableapi
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.annotation.WorkerThread
@@ -22,6 +21,12 @@ internal class IterableNotificationWorker(
     companion object {
         private const val TAG = "IterableNotificationWorker"
         private const val FOREGROUND_NOTIFICATION_ID = 10101
+
+        // Must never be the push channel id: re-registering a channel can't raise its importance.
+        private const val FOREGROUND_CHANNEL_ID = "iterable/push_processing"
+
+        // createNotificationChannel throws on an empty name, which would fail the work and drop the push.
+        private const val FOREGROUND_CHANNEL_FALLBACK_NAME = "Push notification processing"
 
         const val KEY_NOTIFICATION_DATA_JSON = "notification_data_json"
         const val EXTRA_MESSAGE_ID = "iterable_message_id"
@@ -43,22 +48,20 @@ internal class IterableNotificationWorker(
     }
 
     override fun getForegroundInfo(): ForegroundInfo {
-        val channelId = applicationContext.packageName
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = applicationContext
-                .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (notificationManager.getNotificationChannel(channelId) == null) {
-                val channel = NotificationChannel(
-                    channelId,
-                    getChannelName(),
-                    NotificationManager.IMPORTANCE_LOW
-                )
-                notificationManager.createNotificationChannel(channel)
-            }
+                .getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channel = NotificationChannel(
+                FOREGROUND_CHANNEL_ID,
+                applicationContext.getString(R.string.iterable_push_processing_channel_name)
+                    .takeIf { it.isNotBlank() } ?: FOREGROUND_CHANNEL_FALLBACK_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            )
+            channel.setShowBadge(false)
+            notificationManager?.createNotificationChannel(channel)
         }
 
-        val notification = NotificationCompat.Builder(applicationContext, channelId)
+        val notification = NotificationCompat.Builder(applicationContext, FOREGROUND_CHANNEL_ID)
             .setSmallIcon(IterableNotificationHelper.getIconId(applicationContext))
             .setContentTitle(getAppName())
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -70,18 +73,6 @@ internal class IterableNotificationWorker(
     private fun getAppName(): String {
         return applicationContext.applicationInfo
             .loadLabel(applicationContext.packageManager).toString()
-    }
-
-    private fun getChannelName(): String {
-        return try {
-            val info = applicationContext.packageManager.getApplicationInfo(
-                applicationContext.packageName, PackageManager.GET_META_DATA
-            )
-            info.metaData?.getString("iterable_notification_channel_name")
-                ?: "Notifications"
-        } catch (e: PackageManager.NameNotFoundException) {
-            "Notifications"
-        }
     }
 
     @WorkerThread
