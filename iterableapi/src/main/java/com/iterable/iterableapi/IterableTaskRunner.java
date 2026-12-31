@@ -323,7 +323,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                 refundAttempt(task);
                 IterableApi.getInstance().getAuthManager().setAuthTokenInvalid();
                 isPausedForAuth = true;
-                taskStorage.updateIsProcessing(task.id, false);
+                releaseOrForget(task);
                 callTaskCompletedListeners(task.id, TaskResult.RETRY, response);
                 finishDisposeIfNeeded();
                 return;
@@ -339,7 +339,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
 
         callTaskCompletedListeners(task.id, result, response);
         if (result == TaskResult.RETRY) {
-            taskStorage.updateIsProcessing(task.id, false);
+            releaseOrForget(task);
             scheduleRetry(retryDelayMillis);
         } else {
             retryStates.remove(task.id);
@@ -347,6 +347,14 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             runNow();
         }
         finishDisposeIfNeeded();
+    }
+
+    // deleteAllTasks may have wiped the claimed row mid-request; deleteTask drops the id it kept.
+    @WorkerThread
+    private void releaseOrForget(@NonNull IterableTask task) {
+        if (!taskStorage.updateIsProcessing(task.id, false)) {
+            taskStorage.deleteTask(task.id);
+        }
     }
 
     // Sending would get a 401 that keeps this row at the head of the queue. Matches the server's

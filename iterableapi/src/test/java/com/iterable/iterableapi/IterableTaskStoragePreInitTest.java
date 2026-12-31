@@ -1,6 +1,7 @@
 package com.iterable.iterableapi;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -47,6 +48,7 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
     private final List<String> paths = Collections.synchronizedList(new ArrayList<>());
     private final List<String> trackBodies = Collections.synchronizedList(new ArrayList<>());
     private final AtomicInteger failingTrackResponses = new AtomicInteger();
+    private volatile Runnable onTrackRequest;
 
     @Before
     public void setUp() throws Exception {
@@ -58,6 +60,10 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
                 paths.add(path);
                 if (TRACK_PATH.equals(path)) {
                     trackBodies.add(request.getBody().readUtf8());
+                    Runnable hook = onTrackRequest;
+                    if (hook != null) {
+                        hook.run();
+                    }
                     if (failingTrackResponses.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                         return new MockResponse().setResponseCode(500).setBody("{}");
                     }
@@ -125,6 +131,26 @@ public class IterableTaskStoragePreInitTest extends BaseTest {
             resetProcess();
             paths.clear();
         }
+    }
+
+    @Test
+    public void claimedTaskWipedWhileItsRequestFailsDoesNotKeepItsId() throws Exception {
+        initAfter(SET_EMAIL, true);
+        IterableApi.getInstance().track("event");
+        shadowOf(Looper.getMainLooper()).idle();
+        String id = storage().getNextScheduledTask().id;
+        failingTrackResponses.set(1);
+        onTrackRequest = () -> storage().deleteAllTasks();
+
+        enterForeground();
+        awaitTrackRequests(1);
+        for (int i = 0; i < 100 && storage().isCreatedInThisProcess(id); i++) {
+            shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(50);
+        }
+
+        assertEquals(0, storage().getNumberOfTasks());
+        assertFalse(storage().isCreatedInThisProcess(id));
     }
 
     @Test

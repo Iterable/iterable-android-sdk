@@ -30,6 +30,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -65,6 +66,7 @@ public class IterableTaskRunnerTest extends BaseTest {
                 (runnable, delayMs) -> runnable.run()
         );
         when(mockTaskStorage.markTaskProcessingIfAvailable(anyString())).thenReturn(true);
+        when(mockTaskStorage.updateIsProcessing(anyString(), anyBoolean())).thenReturn(true);
         taskRunner = new IterableTaskRunner(
                 mockTaskStorage,
                 mockActivityMonitor,
@@ -433,6 +435,28 @@ public class IterableTaskRunnerTest extends BaseTest {
         assertEquals(IterableAuthManager.AuthState.INVALID, IterableApi.getInstance().getAuthManager().getAuthState());
         assertEquals("The kept task is replayed later, so an inline re-send would duplicate it", 1, server.getRequestCount());
         assertEquals(Collections.singletonList(IterableAuthRefreshReason.JWT_401), authManager.refreshReasons);
+    }
+
+    @Test
+    public void testAutoRetryEnabled_JwtFailureOnWipedTask_ForgetsTheTask() throws Exception {
+        initApiWithAutoRetry(true);
+        ReflectionHelpers.setField(IterableApi.getInstance(), "authManager", new ImmediateRefreshAuthManager(IterableApi.getInstance()));
+
+        IterableApiRequest request = new IterableApiRequest("apiKey", "api/test", new JSONObject(), "POST", "expired_token", null, null);
+        IterableTask task = new IterableTask("testTask", IterableTaskType.API, request.toJSONObject().toString());
+        when(mockTaskStorage.getNextScheduledTask()).thenReturn(task).thenReturn(null);
+        when(mockTaskStorage.updateIsProcessing(task.id, false)).thenReturn(false);
+        when(mockActivityMonitor.isInForeground()).thenReturn(true);
+        when(mockNetworkConnectivityManager.isConnected()).thenReturn(true);
+        when(mockHealthMonitor.canProcess()).thenReturn(true);
+        server.enqueue(new MockResponse().setResponseCode(401).setBody(createJwt401ResponseBody()));
+
+        taskRunner.onTaskCreated(null);
+        runHandlerTasks(taskRunner);
+        assertNotNull(server.takeRequest(1, TimeUnit.SECONDS));
+        shadowOf(getMainLooper()).idle();
+
+        verify(mockTaskStorage).deleteTask(task.id);
     }
 
     @Test
