@@ -369,7 +369,26 @@ class IterableTaskStorage {
         if (!isDatabaseReady()) {
             return;
         }
-        int numberOfRowsDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, null, null);
+        // Claimed ids stay because the runner checks them after claiming; the transaction stops a
+        // claim between the query and the delete. Not clear(), which would drop an id createTask is inserting.
+        ArrayList<String> unclaimedIds = new ArrayList<>();
+        int numberOfRowsDeleted;
+        database.beginTransaction();
+        try {
+            Cursor cursor = database.rawQuery("SELECT " + TASK_ID + " FROM " + ITERABLE_TASK_TABLE_NAME
+                    + " WHERE " + PROCESSING + " IS NULL OR " + PROCESSING + "=0", null);
+            while (cursor.moveToNext()) {
+                if (!cursor.isNull(0)) {
+                    unclaimedIds.add(cursor.getString(0));
+                }
+            }
+            cursor.close();
+            numberOfRowsDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, null, null);
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        taskIdsCreatedInThisProcess.removeAll(unclaimedIds);
         IterableLogger.v(TAG, "Deleted " + numberOfRowsDeleted + " offline tasks");
     }
 

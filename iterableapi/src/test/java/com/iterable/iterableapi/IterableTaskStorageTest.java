@@ -71,12 +71,15 @@ public class IterableTaskStorageTest extends BaseTest {
     }
 
     @Test
-    public void deleteAllTasksKeepsCreatedInThisProcessIds() {
-        String id = storage.createTask("task", IterableTaskType.API, "{}");
+    public void deleteAllTasksKeepsOnlyTheIdsOfClaimedTasks() {
+        String claimedId = storage.createTask("claimed", IterableTaskType.API, "{}");
+        String unclaimedId = storage.createTask("unclaimed", IterableTaskType.API, "{}");
+        assertTrue(storage.markTaskProcessingIfAvailable(claimedId));
 
         storage.deleteAllTasks();
 
-        assertTrue(storage.isCreatedInThisProcess(id));
+        assertTrue(storage.isCreatedInThisProcess(claimedId));
+        assertFalse(storage.isCreatedInThisProcess(unclaimedId));
     }
 
     @Test
