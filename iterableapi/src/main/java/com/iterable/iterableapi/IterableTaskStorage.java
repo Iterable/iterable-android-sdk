@@ -14,7 +14,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 class IterableTaskStorage {
 
@@ -67,6 +70,7 @@ class IterableTaskStorage {
     }
 
     private ArrayList<TaskCreatedListener> taskCreatedListeners = new ArrayList<>();
+    private final Set<String> taskIdsCreatedInThisProcess = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     private IterableTaskStorage(Context context) {
         try {
@@ -84,11 +88,20 @@ class IterableTaskStorage {
         }
     }
 
-    static IterableTaskStorage sharedInstance(Context context) {
-        if (sharedInstance == null) {
-            sharedInstance = new IterableTaskStorage(context);
+    static synchronized IterableTaskStorage sharedInstance(Context context) {
+        if (sharedInstance != null) {
+            return sharedInstance;
         }
-        return sharedInstance;
+        IterableTaskStorage storage = new IterableTaskStorage(context);
+        // Not cached without a context, so a later call with one can open the database.
+        if (context != null) {
+            sharedInstance = storage;
+        }
+        return storage;
+    }
+
+    boolean isCreatedInThisProcess(String taskId) {
+        return taskId != null && taskIdsCreatedInThisProcess.contains(taskId);
     }
 
     boolean hasPendingTasks() {
@@ -153,8 +166,15 @@ class IterableTaskStorage {
         contentValues.put(TYPE, iterableTask.taskType.toString());
         contentValues.put(ATTEMPTS, iterableTask.attempts);
 
+        // Added before the insert, since the runner can pick up the row as soon as it is written.
+        if (iterableTask.id != null) {
+            taskIdsCreatedInThisProcess.add(iterableTask.id);
+        }
         long rowId = database.insert(ITERABLE_TASK_TABLE_NAME, null, contentValues);
         if (rowId == -1) {
+            if (iterableTask.id != null) {
+                taskIdsCreatedInThisProcess.remove(iterableTask.id);
+            }
             notifyDBError();
             return null;
         }
@@ -349,7 +369,26 @@ class IterableTaskStorage {
         if (!isDatabaseReady()) {
             return;
         }
-        int numberOfRowsDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, null, null);
+        // Claimed ids stay because the runner checks them after claiming; the transaction stops a
+        // claim between the query and the delete. Not clear(), which would drop an id createTask is inserting.
+        ArrayList<String> unclaimedIds = new ArrayList<>();
+        int numberOfRowsDeleted;
+        database.beginTransaction();
+        try {
+            Cursor cursor = database.rawQuery("SELECT " + TASK_ID + " FROM " + ITERABLE_TASK_TABLE_NAME
+                    + " WHERE " + PROCESSING + " IS NULL OR " + PROCESSING + "=0", null);
+            while (cursor.moveToNext()) {
+                if (!cursor.isNull(0)) {
+                    unclaimedIds.add(cursor.getString(0));
+                }
+            }
+            cursor.close();
+            numberOfRowsDeleted = database.delete(ITERABLE_TASK_TABLE_NAME, null, null);
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        taskIdsCreatedInThisProcess.removeAll(unclaimedIds);
         IterableLogger.v(TAG, "Deleted " + numberOfRowsDeleted + " offline tasks");
     }
 
@@ -364,6 +403,9 @@ class IterableTaskStorage {
         int numberOfEntriesDeleted = id == null
                 ? database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " IS NULL", null)
                 : database.delete(ITERABLE_TASK_TABLE_NAME, TASK_ID + " =?", new String[]{id});
+        if (id != null) {
+            taskIdsCreatedInThisProcess.remove(id);
+        }
         IterableLogger.v(TAG, "Deleted entry - " + numberOfEntriesDeleted);
         return true;
     }

@@ -68,6 +68,7 @@ public class OfflineRetryGateTest extends BaseTest {
         task = newTask();
         storage = mock(IterableTaskStorage.class);
         when(storage.markTaskProcessingIfAvailable(anyString())).thenReturn(true);
+        when(storage.updateIsProcessing(anyString(), anyBoolean())).thenReturn(true);
         when(storage.getNextScheduledTask()).thenAnswer(invocation -> deleted.get() ? null : task);
         doAnswer(invocation -> {
             deleted.set(true);

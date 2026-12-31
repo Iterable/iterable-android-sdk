@@ -260,6 +260,13 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             return;
         }
 
+        if (!taskStorage.isCreatedInThisProcess(task.id) && isQueuedForAnotherUser(task)) {
+            IterableLogger.w(TAG, "Deleting stored task " + task.id + " without sending it: it was queued for a different user in an earlier app session");
+            taskStorage.deleteTask(task.id);
+            runNow();
+            return;
+        }
+
         if (retryPolicy != null) {
             RetryState state = retryStates.get(task.id);
             if (state == null) {
@@ -316,7 +323,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
                 refundAttempt(task);
                 IterableApi.getInstance().getAuthManager().setAuthTokenInvalid();
                 isPausedForAuth = true;
-                taskStorage.updateIsProcessing(task.id, false);
+                releaseOrForget(task);
                 callTaskCompletedListeners(task.id, TaskResult.RETRY, response);
                 finishDisposeIfNeeded();
                 return;
@@ -332,7 +339,7 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
 
         callTaskCompletedListeners(task.id, result, response);
         if (result == TaskResult.RETRY) {
-            taskStorage.updateIsProcessing(task.id, false);
+            releaseOrForget(task);
             scheduleRetry(retryDelayMillis);
         } else {
             retryStates.remove(task.id);
@@ -340,6 +347,43 @@ class IterableTaskRunner implements IterableTaskStorage.TaskCreatedListener, Han
             runNow();
         }
         finishDisposeIfNeeded();
+    }
+
+    // deleteAllTasks may have wiped the claimed row mid-request; deleteTask drops the id it kept.
+    @WorkerThread
+    private void releaseOrForget(@NonNull IterableTask task) {
+        if (!taskStorage.updateIsProcessing(task.id, false)) {
+            taskStorage.deleteTask(task.id);
+        }
+    }
+
+    // Sending would get a 401 that keeps this row at the head of the queue. Matches the server's
+    // check: email ignoring case and spaces, userId exact; the other identifier kind is left to it.
+    private boolean isQueuedForAnotherUser(IterableTask task) {
+        IterableApi api = IterableApi.getInstance();
+        if (api.config.authHandler == null) {
+            return false;
+        }
+        try {
+            JSONObject data = new JSONObject(task.data).getJSONObject("data");
+            JSONObject user = data.optJSONObject(IterableConstants.KEY_USER);
+            JSONObject identity = user != null ? user : data;
+            String email = api.getEmail();
+            if (email != null) {
+                return !identity.isNull(IterableConstants.KEY_EMAIL)
+                        && !identity.getString(IterableConstants.KEY_EMAIL).trim().equalsIgnoreCase(email.trim());
+            }
+            String userId = api.getUserId();
+            // With only the unknown id restored, a row may still belong to the known user whose token was loaded.
+            if (identity.isNull(IterableConstants.KEY_USER_ID) || userId == null) {
+                return false;
+            }
+            String unknownUserId = api._userIdUnknown;
+            String rowUserId = identity.getString(IterableConstants.KEY_USER_ID);
+            return !rowUserId.equals(userId) && !rowUserId.equals(unknownUserId);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @WorkerThread
